@@ -1,5 +1,7 @@
 # ModMind 安卓独立试验版
 
+开发接手入口：[手机端开发手册](DEVELOPMENT.zh-CN.md)。先按手册连接与验证设备，再按下文准备运行时和了解功能范围。
+
 当前仅提供模组制作、整合包制作两个模式的基础工作流。应用标识 `dev.modmind`，安装门槛为 Android 10 / API 29、ARM64；与早期 `dev.modmind.mobile.pilot` 并存。低版本系统的实际兼容验证范围见[安卓兼容记录](ANDROID-COMPATIBILITY.zh-CN.md)。没有更改桌面入口，也没有删除旧版项目。
 
 ## 当前界面

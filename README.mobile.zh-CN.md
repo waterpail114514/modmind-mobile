@@ -1,5 +1,7 @@
 # ModMind Android
 
+接手开发先读[手机端开发手册](android-mobile/DEVELOPMENT.zh-CN.md)：设备连接、最短开发循环、debug / release 验证、兼容性与已知旧脚本边界。根 `AGENTS.md` 已要求每个新对话开始工作前完整读取。
+
 安卓独立仓库：[modmind-mobile](https://github.com/waterpail114514/modmind-mobile)，默认分支 `main`。由原 `codex/mobile` 分支迁移，保留提交历史。
 
 应用显示名为 **ModMind**，当前版本 **1.0.0-preview.1**，本次旧安卓修复的 Android versionCode 为9；安装ID仍为dev.modmind，沿用原签名以支持覆盖试验版和保留数据。发布包关闭Android调试与WebView调试。这是直接分发的预览签名方案，尚未配置商店上架签名。
