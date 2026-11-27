@@ -363,6 +363,62 @@ export class ConversationStore {
     return this.enqueue(projectPath, '$conversation-lifecycle', () => this.forkUnlocked(projectPath, input))
   }
 
+  forkVisibleJournal(projectPath: string, sourceId: string, generation: number, throughTurnId: string): Promise<ConversationDocument> {
+    return this.enqueue(projectPath, '$conversation-lifecycle', () => this.enqueue(projectPath, sourceId, async () => {
+      const source = await this.readProjectionUnlocked(projectPath, sourceId)
+      if (!source || source.generation !== generation) throw Error('原对话已变化，请重新载入历史')
+      const turns = new Map<string, { prompt: ConversationEventRecord; answer?: ConversationEventRecord }>()
+      let after = 0
+      scan: while (after < source.lastSequence) {
+        const records = await this.data.conversationJournalPage(projectPath, journalKey(sourceId), sourceId, generation, after, 24)
+        if (!records.length) break
+        for (const record of records.slice(0, 24)) {
+          if (turns.has(throughTurnId) && record.turnId !== throughTurnId) break scan
+          after = record.sequence
+          if (record.kind === 'user') turns.set(record.turnId, { prompt: record })
+          const turn = turns.get(record.turnId)
+          const output = record.payload as AiOutputEvent | undefined
+          if (turn && record.kind === 'output' && output?.kind === 'answer' && typeof output.content === 'string') turn.answer = record
+        }
+      }
+      const boundary = turns.get(throughTurnId)?.answer
+      if (!boundary) throw Error('找不到这轮已保存的最终回复，请刷新对话后再试')
+      const id = newId(source.surface), now = new Date().toISOString()
+      const fork: ConversationDocument = {
+        schemaVersion: 2, id, surface: source.surface, title: `${source.title.slice(0, 115)}（分支）`,
+        createdAt: now, updatedAt: now, generation: 0, lastSequence: 0, checkpointSequence: 0,
+        events: [], view: {}, native: {}, nativeTurns: {},
+        parent: { conversationId: sourceId, generation, turnId: throughTurnId, sequence: boundary.sequence, nativeMode: 'visible-history-rebuild' }
+      }
+      const lines: string[] = []
+      let bytes = 0
+      for (const { prompt, answer } of turns.values()) {
+        for (const record of answer ? [prompt, answer] : [prompt]) {
+          const eventId = randomUUID(), sequence = ++fork.lastSequence
+          const payload = record.kind === 'user' ? record.payload : {
+            kind: 'answer', content: (record.payload as AiOutputEvent).content, time: record.time,
+            conversationId: id, generation: 0, eventId, sequence, turnId: record.turnId, terminal: true
+          }
+          const line = JSON.stringify({ ...record, eventId, sequence, conversationId: id, generation: 0, runId: undefined, payload }) + '\n'
+          bytes += Buffer.byteLength(line)
+          if (bytes > 4 * 1024 * 1024) throw Error('分支历史超过 4 MiB，请从更早的回复创建分支')
+          lines.push(line)
+        }
+      }
+      try {
+        await this.data.appendJournal(projectPath, journalKey(id), lines.join(''))
+        await this.writeDocumentUnlocked(projectPath, fork)
+      } catch (error) {
+        // Roll back the unpublished branch; the source conversation remains available.
+        await this.data.delete(projectPath, documentKey(id)).catch(() => undefined)
+        await this.data.deleteJournal(projectPath, journalKey(id)).catch(() => undefined)
+        await this.writeIndexChange(projectPath, id, null).catch(() => undefined)
+        throw error
+      }
+      return fork
+    }))
+  }
+
   deleteHistoryItem(projectPath: string, id: string, generation: number, itemId: string): Promise<ConversationDocument> {
     if (!validId(id)) return Promise.reject(new Error('对话标识无效'))
     return this.enqueue(projectPath, id, async () => {
@@ -478,10 +534,12 @@ export class ConversationStore {
   pin(projectPath: string, conversationId: string, pinned: boolean): Promise<ConversationDocument> {
     return this.update(projectPath, conversationId, (document) => ({ ...document, pinned }))
   }
-  setGeneratedTitle(projectPath: string, conversationId: string, title: string): Promise<ConversationDocument> {
+  setGeneratedTitle(projectPath: string, conversationId: string, title: string, guard?: { generation: number; title: string; replaceGenerated: boolean }): Promise<ConversationDocument> {
     const clean = title.replaceAll(/\s+/gu, ' ').trim().slice(0, 60)
     if (!clean) throw new Error('AI 未返回有效对话名称')
-    return this.update(projectPath, conversationId, (document) => document.titleSource
+    return this.update(projectPath, conversationId, (document) => document.titleSource === 'manual'
+      || (document.titleSource === 'ai' && !guard?.replaceGenerated)
+      || (guard && (document.archived || document.generation !== guard.generation || document.title !== guard.title))
       ? document : { ...document, title: clean, titleSource: 'ai' })
   }
   async delete(projectPath: string, conversationId: string, deleteNative?: (sessions: ConversationDocument['native']) => Promise<void>): Promise<void> {

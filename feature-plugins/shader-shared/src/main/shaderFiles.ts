@@ -27,7 +27,7 @@ export async function safeFile(root: string, relative: string, create = false): 
   for (const segment of relative.split('/')) {
     current = path.join(current, segment)
     const stat = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => { if (create && error.code === 'ENOENT') return null; throw error })
-    if (stat?.isSymbolicLink()) throw new Error('光影文件路径不能包含符号链接')
+    if (stat?.isSymbolicLink() || (stat?.isFile() && stat.nlink>1)) throw new Error('光影文件路径不能包含链接')
   }
   return current
 }

@@ -24,12 +24,12 @@ function dosDateTime(date = new Date()): { date: number; time: number } {
   }
 }
 
-export function createStoredZip(entries: Array<{ name: string; data: Buffer }>, compress = false): Buffer {
+export function createStoredZip(entries: Array<{ name: string; data: Buffer }>, compress = false, modifiedAt?: Date): Buffer {
   if (entries.length > 0xffff) throw new Error('ZIP 条目数超过传统 ZIP 格式上限；请拆分导出')
   const localParts: Buffer[] = []
   const centralParts: Buffer[] = []
   let offset = 0
-  const timestamp = dosDateTime()
+  const timestamp = dosDateTime(modifiedAt)
   for (const entry of entries) {
     const directory = entry.name.endsWith('/')
     const payload = compress && !directory ? deflateRawSync(entry.data, { level: 6 }) : entry.data

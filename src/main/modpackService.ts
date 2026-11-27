@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
 import { ZipFile } from 'yazl'
 import type { ModpackExportMode } from '../shared/production'
+import type { ModpackModsRefresh } from '../shared/modpackModsRefresh'
 import type { ModpackImportSource, ModpackImportStatus, ModpackLocalModule, ModpackManagedMod, ModpackManifest, ModpackModuleSide, ProjectInfo } from '../shared/types'
 import { isJavaLoader } from '../shared/projectPlatform'
 import { MODPACK_LOCK_FILE, auditModpackLock, readModpackLock, writeModpackLock } from './modpackLockService'
@@ -190,9 +191,16 @@ export function refreshModpackMods(project: ProjectInfo): Promise<ModpackManifes
   return refresh
 }
 
-async function scanModpackMods(project: ProjectInfo): Promise<ModpackManifest> {
+const scanModpackMods = serializeProjectMutation(async function scanModpackMods(project: ProjectInfo): Promise<ModpackManifest> {
   const manifest = await readModpackManifest(project)
+  const mods = await scanModpackModFiles(project, manifest)
+  if (JSON.stringify(manifest.mods) === JSON.stringify(mods)) return manifest
+  return writeModpackManifest(project, { ...manifest, mods })
+})
+
+async function scanModpackModFiles(project: ProjectInfo, manifest: ModpackManifest, signal?: AbortSignal): Promise<ModpackManagedMod[]> {
   const directory = modpackModsRoot(project, manifest)
+  if (signal) await assertContentTarget(project.path, directory)
   const entries = await fs.readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return []
     throw error
@@ -202,18 +210,56 @@ async function scanModpackMods(project: ProjectInfo): Promise<ModpackManifest> {
   // Bound open file streams when scanning large packs; every refresh verifies the actual bytes.
   const jars = entries.filter(entry => entry.isFile() && isSafeModJarFileName(entry.name))
   for (let offset = 0; offset < jars.length; offset += 4) {
+    signal?.throwIfAborted()
     mods.push(...await Promise.all(jars.slice(offset, offset + 4).map(async entry => {
-      const record = await fileRecord(path.join(directory, entry.name), entry.name, manifest.source ? 0 : 1_024)
+      const file = path.join(directory, entry.name)
+      if (signal) await assertContentTarget(project.path, file)
+      const record = await fileRecord(file, entry.name, manifest.source ? 0 : 1_024, signal)
       const old = previous.get(entry.name.toLowerCase())
       return { ...record, addedAt: old?.addedAt ?? record.addedAt }
     })))
   }
-  mods.sort((left, right) => left.fileName.localeCompare(right.fileName))
-  // Keep upstream locks untouched so audits can still detect missing or replaced files.
-  const current = await readModpackManifest(project)
-  if (JSON.stringify(current.mods) === JSON.stringify(mods)) return current
-  return writeModpackManifest(project, { ...current, mods })
+  return mods.sort((left, right) => left.fileName.localeCompare(right.fileName))
 }
+
+export const reconcileModpackModFiles = serializeProjectMutation(async function reconcileModpackModFiles(
+  project: ProjectInfo, signal: AbortSignal
+): Promise<ModpackModsRefresh> {
+  signal.throwIfAborted()
+  await assertContentTarget(project.path, manifestPath(project))
+  const manifest = await readModpackManifest(project)
+  const mods = await scanModpackModFiles(project, manifest, signal)
+  const previous = new Map(manifest.mods.map(mod => [mod.fileName, mod.sha256]))
+  const current = new Set(mods.map(mod => mod.fileName))
+  const summarize = (files: string[]) => ({ count: files.length, files: files.slice(0, 30) })
+  const duplicateGroups = (kind: 'name' | 'bytes', keyOf: (mod: ModpackManagedMod) => string) => {
+    const groups = new Map<string, string[]>()
+    for (const mod of mods) {
+      const key = keyOf(mod)
+      const group = groups.get(key)
+      if (group) group.push(mod.fileName)
+      else groups.set(key, [mod.fileName])
+    }
+    return [...groups.values()].filter(group => group.length > 1)
+      .map(group => ({ kind, count: group.length, files: group.slice(0, 8) }))
+  }
+  const names = duplicateGroups('name', mod => mod.fileName.toLowerCase())
+  const duplicates = [...names, ...duplicateGroups('bytes', mod => mod.sha256)]
+  const updated = !names.length && JSON.stringify(manifest.mods) !== JSON.stringify(mods)
+  signal.throwIfAborted()
+  // Only the local inventory changes. Keep both the JARs and upstream lock evidence.
+  if (updated) await writeModpackManifest(project, { ...manifest, mods })
+  return {
+    directory: path.relative(project.path, modpackModsRoot(project, manifest)).split(path.sep).join('/'),
+    scanned: mods.length,
+    updated,
+    added: summarize(mods.filter(mod => !previous.has(mod.fileName)).map(mod => mod.fileName)),
+    missing: summarize(manifest.mods.filter(mod => !current.has(mod.fileName)).map(mod => mod.fileName)),
+    replaced: summarize(mods.filter(mod => previous.has(mod.fileName) && previous.get(mod.fileName) !== mod.sha256).map(mod => mod.fileName)),
+    duplicates: { count: duplicates.length, groups: duplicates.slice(0, 20) },
+    blockedByDuplicateNames: names.length > 0
+  }
+})
 
 export async function createModpackTemplate(project: ProjectInfo): Promise<void> {
   const manifest = createModpackManifest(project)
@@ -277,7 +323,7 @@ async function registerImportedModrinthFiles(project: ProjectInfo): Promise<void
 export const reconcileImportedModpack = serializeProjectMutation(async function reconcileImportedModpack(project: ProjectInfo): Promise<ModpackManifest> {
   const manifest = await readModpackManifest(project)
   if (manifest.source?.format !== 'curseforge') return manifest
-  const state = await reconcileCurseForgePack(project.path, modpackOverridesRoot(project, manifest))
+  const state = await reconcileCurseForgePack(project.path, modpackOverridesRoot(project, manifest),modpackModsRoot(project,manifest))
   if (!state) return manifest
   const unresolvedDependencies = state.files.filter(item => item.required && item.status !== 'installed').length
   const source = { ...manifest.source, unresolvedDependencies: unresolvedDependencies || undefined }
@@ -358,11 +404,17 @@ async function sha256File(filePath: string): Promise<string> {
   return hash.digest('hex')
 }
 
-async function fileRecord(filePath: string, fileName: string, minimumSize = 1_024): Promise<ModpackManagedMod> {
+async function fileRecord(filePath: string, fileName: string, minimumSize = 1_024, signal?: AbortSignal): Promise<ModpackManagedMod> {
   const stat = await fs.stat(filePath)
   if (!stat.isFile() || stat.size < minimumSize) throw new Error(`${fileName} is too small to be a Minecraft mod JAR`)
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(filePath)) hash.update(chunk as Buffer)
+  for await (const chunk of createReadStream(filePath, { signal })) hash.update(chunk as Buffer)
+  if (signal) {
+    const current = await fs.lstat(filePath)
+    if (current.ino !== stat.ino || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs || current.ctimeMs !== stat.ctimeMs) {
+      throw new Error(`${fileName} 在扫描期间发生变化，请重新对账`)
+    }
+  }
   return {
     fileName,
     sha256: hash.digest('hex'),
@@ -623,11 +675,15 @@ export interface ModpackModuleArtifact {
 }
 
 /** Returns every local module artifact that must accompany the pack at runtime. */
-export async function collectBuiltModpackModuleArtifacts(project: ProjectInfo): Promise<ModpackModuleArtifact[]> {
-  const manifest = await readModpackManifest(project)
+export async function collectBuiltModpackModuleArtifacts(
+  project: ProjectInfo,
+  resolveArtifact = latestModuleJar,
+  manifest?: ModpackManifest
+): Promise<ModpackModuleArtifact[]> {
+  manifest ??= await readModpackManifest(project)
   const artifacts: ModpackModuleArtifact[] = []
   for (const module of manifest.modules) {
-    const artifact = await latestModuleJar(project, module)
+    const artifact = await resolveArtifact(project, module)
     if (!artifact) throw new Error(`自制 Mod ${module.name} 尚未构建，请先构建并同步整合包`)
     artifacts.push({ module, path: artifact.path, fileName: artifact.name })
   }
@@ -637,7 +693,29 @@ export async function collectBuiltModpackModuleArtifacts(project: ProjectInfo): 
 const MAX_MODPACK_EXPORT_FILES = 50_000
 
 type PackExportEntry = { name: string; path: string } | { name: string; data: Buffer }
-export interface ModpackExportOptions { version?: string; summary?: string; mode?: ModpackExportMode }
+export interface ModrinthExportLink {
+  path: string
+  hashes: {sha1:string;sha512:string}
+  fileSize: number
+  downloads: string[]
+  env: {client:'required'|'optional'|'unsupported';server:'required'|'optional'|'unsupported'}
+}
+export interface ModpackArchiveReport {
+  linked: number
+  embedded: number
+  embeddedFiles: string[]
+  missingSources: number
+  missingFiles: string[]
+}
+export interface ModpackExportOptions {
+  version?: string
+  summary?: string
+  mode?: ModpackExportMode
+  resolveModuleArtifact?: typeof latestModuleJar
+  verifiedLinks?: ReadonlyMap<string, ModrinthExportLink>
+  allowDownloadUrl?: (url: string) => boolean
+  onReport?: (report: ModpackArchiveReport) => void
+}
 
 export function modpackExportMode(value: unknown): ModpackExportMode {
   if (value === undefined) return 'bundled'
@@ -701,6 +779,7 @@ async function collectModrinthPackExport(project: ProjectInfo, release: ModpackE
   }
   const handledPaths = new Set(manifest.mods.map(mod => `mods/${mod.fileName}`))
   const files: Array<Record<string, unknown>> = []
+  const trustedDownloads = (urls: string[]) => downloadUrls(urls).filter(url => release.allowDownloadUrl?.(url) ?? true)
   const index = {
     formatVersion: 1,
     game: 'minecraft',
@@ -719,7 +798,7 @@ async function collectModrinthPackExport(project: ProjectInfo, release: ModpackE
     const record = await fileRecord(source, mod.fileName, manifest.source ? 0 : 1_024).catch((error) => { throw new Error(`整合包清单中的 Mod ${mod.fileName} 无法读取：${error instanceof Error ? error.message : String(error)}`) })
     if (record.size !== mod.size || record.sha256 !== mod.sha256) throw new Error(`整合包清单中的 Mod ${mod.fileName} 已被修改，请重新导入或更新清单`)
     const locked = lockedByFile.get(mod.fileName.toLowerCase())
-    const downloads = downloadUrls(locked?.sources ?? [])
+    const downloads = trustedDownloads(locked?.sources ?? [])
     if (mode === 'download' && downloads.length) {
       const hashes = await hashModrinthFile(source)
       files.push({ path: `mods/${mod.fileName}`, hashes: { sha1: hashes.sha1, sha512: hashes.sha512 }, downloads, fileSize: hashes.size, env: modrinthEnvironment(locked!.side) })
@@ -737,8 +816,11 @@ async function collectModrinthPackExport(project: ProjectInfo, release: ModpackE
       handledPaths.add(entry.name)
     }
   }
-  for (const artifact of await collectBuiltModpackModuleArtifacts(project)) {
-    await addFile(artifact.path, `${embeddedPrefix(artifact.module.side ?? 'both')}/mods/${artifact.fileName}`, resolveModpackModuleRoot(project, artifact.module))
+  const moduleEntries = new Set<string>()
+  for (const artifact of await collectBuiltModpackModuleArtifacts(project, release.resolveModuleArtifact, manifest)) {
+    const name = `${embeddedPrefix(artifact.module.side ?? 'both')}/mods/${artifact.fileName}`
+    await addFile(artifact.path, name, resolveModpackModuleRoot(project, artifact.module))
+    moduleEntries.add(name)
     handledPaths.add(`mods/${artifact.fileName}`)
   }
   const overrides = modpackOverridesRoot(project, manifest)
@@ -755,7 +837,7 @@ async function collectModrinthPackExport(project: ProjectInfo, release: ModpackE
     // Export actual authored bytes if a downloaded resource was edited locally.
     const hashes = await hashModrinthFile(source).catch(() => null)
     if (!hashes) throw new Error(`整合包导出缺少文件：${item.path}`)
-    if (hashes.sha1 !== item.sha1 || hashes.sha512 !== item.sha512 || !downloadUrls([item.sourceUrl!]).length) continue
+    if (hashes.sha1 !== item.sha1 || hashes.sha512 !== item.sha512 || !trustedDownloads([item.sourceUrl!]).length) continue
     files.push({
       path: item.path,
       hashes: { sha1: hashes.sha1, sha512: hashes.sha512 },
@@ -787,10 +869,30 @@ async function collectModrinthPackExport(project: ProjectInfo, release: ModpackE
     if (!await fs.stat(root).then(stat => stat.isDirectory()).catch(() => false)) continue
     for (const entry of await collectPackEntries(root, prefix)) {
       // Side overrides intentionally replace a scoped common file.
+      if (release.resolveModuleArtifact && moduleEntries.has(entry.name)) throw Error(`侧别覆盖文件与已同步的模块冲突：${entry.name}`)
       entries.delete(entry.name)
       await addFile(entry.path, entry.name)
     }
   }
+  const missingFiles: string[] = []
+  const linkedPaths = new Set(files.map(file => file.path))
+  for (const [archiveName, link] of release.verifiedLinks ?? []) {
+    if (linkedPaths.has(link.path)) continue
+    const entry = entries.get(archiveName)
+    if (!entry || !('path' in entry)) { missingFiles.push(archiveName); continue }
+    if (mode !== 'download') continue
+    // A downloadable file is applied before overrides. Keep a side override
+    // embedded if a common override would otherwise hide its bytes.
+    if (!archiveName.startsWith('overrides/') && entries.has('overrides/' + link.path)) continue
+    const downloads = trustedDownloads(link.downloads)
+    if (!downloads.length) continue
+    const hashes = await hashModrinthFile(entry.path)
+    if (hashes.size !== link.fileSize || hashes.sha1 !== link.hashes.sha1 || hashes.sha512 !== link.hashes.sha512) continue
+    files.push({...link,downloads})
+    linkedPaths.add(link.path)
+    entries.delete(archiveName)
+  }
+  release.onReport?.({linked:files.length,embedded:entries.size,embeddedFiles:[...entries.keys()].sort().slice(0,32),missingSources:missingFiles.length,missingFiles:missingFiles.slice(0,32)})
   entries.set('modrinth.index.json', { name: 'modrinth.index.json', data: Buffer.from(`${JSON.stringify(index, null, 2)}\n`, 'utf8') })
   return [...entries.values()].sort((left, right) => left.name.localeCompare(right.name))
 }

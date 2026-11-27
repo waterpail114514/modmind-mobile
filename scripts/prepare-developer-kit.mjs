@@ -1,5 +1,6 @@
+import {prepareCompilerTypes} from './developer-compiler-types.mjs'
+import {developerManifestSchema} from './developer-manifest-schema.mjs'
 import { build } from 'esbuild'
-import ts from 'typescript'
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -25,42 +26,8 @@ bundles.push(await build({ entryPoints: [path.join(root, 'src/preload/index.ts')
 bundles.push(await build({ entryPoints: [path.join(path.dirname(require.resolve('lucide-react/package.json')), 'dist/esm/lucide-react.js')], outfile: path.join(output, 'icons.mjs'), metafile: true, bundle: true, platform: 'browser', format: 'esm', external: ['react'] }))
 for (const file of ['build-worker.cjs', 'runtime.cjs', 'preview-capture-preload.cjs']) bundles.push(await build({ entryPoints: [path.join(source, file)], outfile: path.join(output, file), metafile: true, bundle: true, platform: 'node', format: 'cjs', external: ['electron', 'esbuild'], logLevel: 'warning' }))
 await fs.copyFile(path.join(source, 'sdk.d.ts'), path.join(output, 'sdk.d.ts'))
-const tsDir = path.dirname(require.resolve('typescript'))
-await fs.mkdir(path.join(output, 'typescript-lib'), { recursive: true })
-for (const name of await fs.readdir(tsDir)) if (/^lib\..*\.d\.ts$/.test(name)) await fs.copyFile(path.join(tsDir, name), path.join(output, 'typescript-lib', name))
-for (const name of ['react', 'react-dom', 'node']) await fs.cp(path.join(root, 'node_modules/@types', name), path.join(output, 'types', name), { recursive: true })
-// Types resolve sibling packages via their containing node_modules directory.
-await fs.mkdir(path.join(output, 'node_modules'), { recursive: true })
-// esbuild resolves its own installation at runtime. Keep its JS package intact.
-const esbuildDirectory = path.dirname(require.resolve('esbuild/package.json'))
-await fs.cp(esbuildDirectory, path.join(output, 'node_modules/esbuild'), { recursive: true })
-for (const name of ['csstype', 'undici-types']) await fs.cp(path.join(root, 'node_modules', name), path.join(output, 'node_modules', name), { recursive: true })
-const icons = await fs.readFile(path.join(root, 'node_modules/lucide-react/dist/lucide-react.d.ts'), 'utf8')
-await fs.writeFile(path.join(output, 'lucide.d.ts'), icons)
-const shims = {}
-for (const [name, value] of [['react', 'window.__modmindFeatureHost.React'], ['react-dom', 'window.__modmindFeatureHost.ReactDOM'], ['react-dom/client', 'window.__modmindFeatureHost.ReactDOM'], ['react/jsx-runtime', 'window.__modmindFeatureHost.jsxRuntime']]) {
-  const exports = Object.keys(require(name)).filter(key => key !== 'default' && /^[A-Za-z_$][\w$]*$/.test(key))
-  shims[name] = `const value = ${value}; export default value;\n` + exports.map(key => `export const ${key} = value.${key};`).join('\n')
-}
-// ReactDOM/client uses createRoot, kept on the shared preview host too.
-await fs.writeFile(path.join(output, 'shims.json'), JSON.stringify(shims))
-const schemaSource = ts.transpileModule(await fs.readFile(path.join(root, 'src/shared/studioSchema.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-const schemaExports = {}; new Function('exports', schemaSource)(schemaExports)
-const str = { type: 'string', minLength: 1, maxLength: 80 }
-const scope = { studioIds: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: str }, loaders: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: str } }
-const entries = (required, properties) => ({ type: 'array', maxItems: 128, items: { type: 'object', required, properties, additionalProperties: false } })
-const schema = { type: 'object', required: ['format', 'apiVersion', 'hostVersion', 'id', 'name', 'version', 'main', 'renderer', 'style'], additionalProperties: false, properties: {
-  format: { const: 'modmind-feature' }, apiVersion: { const: 2 }, hostVersion: { const: '1.5.0-plugintest' }, id: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,63}$' }, name: str,
-  version: { type: 'string', pattern: '^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$' }, main: { const: 'main.cjs' }, renderer: { const: 'renderer.js' }, style: { const: 'renderer.css' }, ...scope,
-  capabilities: entries(['id', 'name', 'description'], { id: str, name: str, description: { type: 'string', minLength: 1, maxLength: 2000 } }),
-  views: entries(['id', 'label', 'component', 'icon'], { id: str, label: str, component: str, icon: str, group: str, order: { type: 'number' }, ...scope }),
-  settings: { type: 'array', maxItems: 0 },
-  actions: entries(['id', 'handler', 'permission', 'inputSchema'], { id: str, handler: str, permission: { enum: ['read', 'write', 'network', 'process'] }, inputSchema: { type: 'object' }, projectRequired: { type: 'boolean' }, surfaces: { type: 'array', uniqueItems: true, items: { enum: ['workbench', 'inspiration'] } }, inspirationOutput: { type: 'boolean' }, ...scope }),
-  tools: entries(['name', 'action', 'description'], { name: { type: 'string', pattern: '^modmind_[a-z0-9_]+$' }, action: str, description: { type: 'string', minLength: 1, maxLength: 4000 } }),
-  studios: { type: 'array', maxItems: 128, items: schemaExports.STUDIO_DEFINITION_SCHEMA },
-  hostCapabilities: { type: 'array', uniqueItems: true, items: { enum: ['runtime', 'studioV1'] } }, dependencies: { type: 'array', maxItems: 0 },
-  events: { type: 'array', maxItems: 64, uniqueItems: true, items: { type: 'string', pattern: '^[a-zA-Z][a-zA-Z0-9:_-]{0,79}$' } }, assets: { type: 'object', additionalProperties: { type: 'string' } }
-} }
+const esbuildDirectory=await prepareCompilerTypes(root,output)
+const schema=await developerManifestSchema(root)
 await fs.writeFile(path.join(output, 'manifest.schema.json'), JSON.stringify(schema))
 const binaryPackage = `@esbuild/${process.platform === 'win32' ? 'win32' : process.platform}-${process.arch}`
 const binary = path.join(path.dirname(require.resolve(binaryPackage + '/package.json')), process.platform === 'win32' ? 'esbuild.exe' : 'bin/esbuild')

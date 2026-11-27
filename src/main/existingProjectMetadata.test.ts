@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { extractMinecraftVersion, inferGradleLoader, inferMinecraftVersions } from './existingProjectMetadata'
 
 describe('existing project metadata inference', () => {
+  it.each(['loader_version', 'quilt_loader_version'])('keeps the Quilt Loader version from %s', property => {
+    const descriptor = 'src/main/resources/quilt.mod.json'
+    expect(inferGradleLoader([
+      { path: 'gradle.properties', content: `minecraft_version=1.20.1\n${property}=0.27.1\n` },
+      { path: 'build.gradle', content: "id 'org.quiltmc.loom' version '1.7.4'" }
+    ], descriptor)).toEqual({ loader: 'quilt', loaderVersion: '0.27.1' })
+  })
+
   it('treats ModDevGradle legacyForge as Forge', () => {
     const result = inferGradleLoader([
       { path: 'gradle.properties', content: 'minecraft_version=1.20.1\nforge_version=47.4.10\n' },

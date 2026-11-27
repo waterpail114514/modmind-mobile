@@ -1,0 +1,15 @@
+.mapping-panel { display: grid; gap: 12px; padding: 12px 16px 20px; min-width: 0; }
+.mapping-panel p { margin: 0; overflow-wrap: anywhere; }
+.mapping-panel button { justify-self: start; }
+.mapping-form { display: grid; gap: 8px; min-width: 0; }
+.mapping-actions, .mapping-pages, .mapping-links { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.mapping-actions .field { flex: 1 1 120px; }
+.mapping-pages { align-items: center; justify-content: space-between; }
+.mapping-status { min-height: 1.4em; }
+.mapping-list { display: grid; gap: 10px; list-style: none; padding: 0; margin: 0; }
+.mapping-list li { min-width: 0; border-top: 1px solid var(--theme-line); padding-top: 8px; overflow-wrap: anywhere; }
+.mapping-class-name { overflow-wrap: anywhere; text-align: left; }
+.mapping-aliases { display: grid; gap: 3px; margin: 6px 0 0; min-width: 0; }
+.mapping-aliases div { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; }
+.mapping-aliases dt { color: var(--theme-muted); font-size: .8em; overflow-wrap: anywhere; }
+.mapping-aliases dd { margin: 0; overflow-wrap: anywhere; }

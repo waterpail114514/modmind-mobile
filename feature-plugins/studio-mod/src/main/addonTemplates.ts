@@ -3,6 +3,7 @@ import type { ProjectInfo } from '../../../../src/shared/types'
 import { CURRENT_PROJECT_VERSION } from '../../../../src/main/projectVersion'
 import { officialTemplateSources } from '../../../../src/main/loaderCompatibility'
 import { projectLangValue } from '../../../../src/shared/projectName'
+import { neteaseTargets } from '../../../../src/shared/addonTargets'
 
 function uuid(seed: string): string {
   const hex = createHash('sha256').update(seed).digest('hex').slice(0, 32).split('')
@@ -24,7 +25,8 @@ function manifestHeader(project: ProjectInfo, kind: string): Record<string, unkn
     description: `Created with ModMind for ${project.loader}`,
     uuid: uuid(`${project.namespace}:${project.loader}:${kind}:header`),
     version: [0, 1, 0],
-    min_engine_version: project.loader === 'bedrock' ? engineVersion(project.minecraftVersion) : [1, 21, 0]
+    min_engine_version: engineVersion(project.loader === 'bedrock' ? project.minecraftVersion
+      : neteaseTargets.find(target => target.sdk === project.minecraftVersion)?.engine ?? '1.21.0')
   }
 }
 

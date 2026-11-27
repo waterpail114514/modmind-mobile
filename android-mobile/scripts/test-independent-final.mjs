@@ -48,8 +48,12 @@ try{
   }
   assert.ok(chosen,'The exported JAR should appear in the native document picker');await wait(1000)
   const imported=await phoneRpc('query',{operation:'files',projectId:pack.id,path:'mods'});assert.ok(imported.entries.some(e=>e.name===jar.name));pass('native document picker imports the standalone JAR into a modpack')
-  await tap(button('导出整合包'));await wait(1200);await shot('pack-export-final')
-  const folder=await run(adb,['-d','shell','ls','/sdcard/Download/ModMind']);const name=folder.stdout.split(/\r?\n/).find(n=>n.startsWith('independent_pack-')&&n.endsWith('.mrpack'));assert.ok(name)
+  await tap(button('导出整合包'));await button('生成整合包').waitFor()
+  const version=await page.getByLabel('导出版本',{exact:true}).inputValue();await tap(button('生成整合包'))
+  const save=page.locator('.artifact-result').filter({hasText:`independent_pack-${version}.mrpack`}).getByRole('button',{name:'导出',exact:true});await save.waitFor();await tap(save)
+  await page.getByRole('status').filter({hasText:'已导出到'}).waitFor();await shot('pack-export-final')
+  const {artifacts:[latest]}=await phoneRpc('query',{operation:'pack_exports',projectId:pack.id}),name=latest.name
+  const folder=await run(adb,['-d','shell','ls','/sdcard/Download/ModMind']);assert.ok(folder.stdout.split(/\r?\n/).includes(name))
   await run(adb,['-d','pull','/sdcard/Download/ModMind/'+name,'test-results/independent/final-pack.mrpack']);packArtifact={name,bytes:(await fs.stat('test-results/independent/final-pack.mrpack')).size};pass('native modpack export produces a downloadable mrpack')
   await fs.writeFile('test-results/independent/final.json',JSON.stringify({checked,build,packArtifact},null,2))
 }finally{await close()}

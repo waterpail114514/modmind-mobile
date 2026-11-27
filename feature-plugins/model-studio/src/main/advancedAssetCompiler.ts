@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {Earcut} from 'three/src/extras/Earcut.js'
 import type {
   AdvancedAssetCandidate,
   AdvancedAssetPrimitive,
@@ -6,7 +7,7 @@ import type {
   AdvancedAssetVariant
 } from "../../../../src/shared/advancedAsset"
 import type {BlockbenchAction, BlockbenchMeshFaceInput, BlockbenchVector3} from "../../../../src/shared/blockbench"
-import {validateAction} from "./blockbenchBridge"
+import {validateAction} from "./blockbenchActionValidation"
 
 interface MeshGeometry {
   vertices: Record<string, BlockbenchVector3>
@@ -272,7 +273,13 @@ function extrudeGeometry(profile: [number, number][], depth: number, center: Blo
   const points: BlockbenchVector3[] = []
   for (const z of [-depth / 2, depth / 2]) for (const [x, y] of profile) points.push(add([x, y, z], center))
   const count = profile.length
-  const faces: number[][] = [[...Array(count).keys()].reverse(), [...Array(count).keys()].map((index) => count + index)]
+  const indices=Earcut.triangulate(profile.flat(),[],2)
+  if(!indices.length)throw Error('挤出轮廓需要至少三个不共线的顶点')
+  const faces:number[][]=[]
+  for(let i=0;i<indices.length;i+=3){
+    const [a,b,c]=indices.slice(i,i+3)
+    faces.push([c,b,a],[count+a,count+b,count+c])
+  }
   for (let index = 0; index < count; index += 1) faces.push([index, (index + 1) % count, count + (index + 1) % count, count + index])
   return meshFromPoints(points, faces)
 }

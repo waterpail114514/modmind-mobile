@@ -100,7 +100,9 @@ export function compileAssetIntent(input: unknown): AssetIntentCandidate {
   }
 
   const palette = PALETTE_COLORS[program.appearance?.palette ?? 'natural']
-  const textureName = `${slug(program.metadata.name)}_atlas`
+  const title = program.metadata.name
+  const textureId = /[a-z0-9]/i.test(title) ? slug(title) : 'model_' + createHash('sha256').update(title).digest('hex').slice(0,12)
+  const textureName = textureId + '_atlas'
   const actions: BlockbenchAction[] = [
     {
       type: 'new-model', format: program.model.format, name: program.metadata.name,

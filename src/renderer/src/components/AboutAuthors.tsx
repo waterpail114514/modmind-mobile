@@ -10,29 +10,14 @@ import callAvatar from '../assets/authors/c-all.webp'
 import modmindWordmark from '../assets/logo-wordmark.svg'
 import modmindWordmarkDark from '../assets/logo-wordmark-dark.svg'
 import users from '../assets/about-users-1.4.12.json'
+import { aboutCredits } from '../../../shared/aboutCredits'
 import './about-authors.css'
 
-const groups = [
-  {
-    title: '制作人',
-    people: [
-      { name: '以太工作室·水桶', role: '客户端制作人', avatar: waterpailAvatar },
-      { name: '以太工作室·柠檬', role: '网页制作人', avatar: lemonAvatar }
-    ]
-  },
-  {
-    title: '社区贡献者',
-    people: [
-      { name: 'XiaoBowen', avatar: xiaobowenAvatar },
-      { name: '佚名即无名', avatar: anonymousAvatar },
-      { name: 'SQ0', avatar: sq0Avatar },
-      { name: '理惠', avatar: lihuiAvatar },
-      { name: 'C.all', avatar: callAvatar },
-      { name: 'Hydrargyrum', avatar: hydrargyrumAvatar },
-      { name: '野菜仁', avatar: yecairenAvatar }
-    ]
-  }
-]
+const avatars = {
+  waterpail: waterpailAvatar, lemon: lemonAvatar, xiaobowen: xiaobowenAvatar,
+  anonymous: anonymousAvatar, sq0: sq0Avatar, lihui: lihuiAvatar,
+  call: callAvatar, hydrargyrum: hydrargyrumAvatar, yecairen: yecairenAvatar
+}
 
 const userGroups = [
   { names: users.returning, size: 'returning' },
@@ -42,11 +27,11 @@ const userGroups = [
 
 export default function AboutAuthors(): React.JSX.Element {
   return <div className="about-authors">
-    {groups.map(group => <div className="about-authors-group" key={group.title}>
+    {aboutCredits.map(group => <div className="about-authors-group" key={group.title}>
       <h3>{group.title}</h3>
       <div className="about-authors-people">
-        {group.people.map(person => <div className="about-authors-person" key={person.name}>
-          <img src={person.avatar} alt="" width="48" height="48" />
+        {group.people.map(person => <div className="about-authors-person" key={person.id}>
+          <img src={avatars[person.id]} alt="" width="48" height="48" />
           <div>
             <strong>{person.name}</strong>
             {'role' in person && <span>{person.role}</span>}

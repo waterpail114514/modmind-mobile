@@ -67,16 +67,62 @@ export async function archiveFingerprintInfo(file: string): Promise<Array<{ path
 export async function archiveFileInfo(file: string): Promise<Array<{ path: string; size: number }>> {
   return [...(await catalog(file)).values()].map(entry => ({ path: entry.fileName, size: entry.uncompressedSize }))
 }
-export async function archiveRead(file: string, name: string): Promise<Buffer> {
+async function strictArchiveEntries<T>(file: string, maxEntries: number, select: (entry: yauzl.Entry) => T | undefined, signal?: AbortSignal): Promise<T[]> {
+  const zip = await open(file)
+  const paths = new Set<string>()
+  const entries: T[] = []
+  try {
+    return await new Promise((resolve, reject) => {
+      zip.on('error', reject)
+      zip.once('end', () => resolve(entries))
+      zip.on('entry', (entry: yauzl.Entry) => {
+        try {
+          signal?.throwIfAborted()
+          const directory = entry.fileName.endsWith('/')
+          const name = directory ? entry.fileName.slice(0, -1) : entry.fileName
+          const kind = (entry.externalFileAttributes >>> 16) & 0o170000
+          if (!name || name.length > 400 || /[\\:\x00-\x1f*?"<>|]/.test(name) || name.split('/').some(part => !part || /[ .]$/.test(part)
+            || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) throw Error('ZIP 包含无效文件路径')
+          if (entry.isEncrypted() || kind && kind !== (directory ? 0o040000 : 0o100000)) throw Error('ZIP 包含加密条目、链接或特殊文件')
+          const key = name.toLowerCase()
+          if (paths.has(key)) throw Error('ZIP 包含重名路径')
+          paths.add(key)
+          if (paths.size > maxEntries) throw Error(`ZIP 条目超过 ${maxEntries} 个`)
+          if (!directory) {
+            const selected = select(entry)
+            if (selected !== undefined) entries.push(selected)
+          }
+          zip.readEntry()
+        } catch (error) { reject(error) }
+      })
+      zip.readEntry()
+    })
+  } finally { zip.close() }
+}
+export async function strictArchiveFingerprintInfo(file: string, maxEntries: number, signal?: AbortSignal) {
+  return strictArchiveEntries(file, maxEntries, entry => ({ path: entry.fileName, size: entry.uncompressedSize, crc32: entry.crc32 }), signal)
+}
+export async function strictArchiveRead(file: string, name: string, maxBytes: number, maxEntries: number, signal?: AbortSignal) {
+  const [entry] = await strictArchiveEntries(file, maxEntries, value => value.fileName === name ? value : undefined, signal)
+  if (!entry) throw new Error(`Resource missing: ${name}`)
+  signal?.throwIfAborted()
+  const result = await readArchiveEntry(file, entry, maxBytes)
+  signal?.throwIfAborted()
+  return result
+}
+export async function archiveRead(file: string, name: string, maxBytes = limit): Promise<Buffer> {
   if (name.split(/[\\/]/).some(part => part === '..') || path.isAbsolute(name)) throw new Error('Invalid resource path')
   if (!file.includes('!/') && (await fs.stat(file)).isDirectory()) {
     const target = path.join(file, name)
-    if ((await fs.stat(target)).size > limit) throw new Error('Resource exceeds 16 MiB')
+    if ((await fs.stat(target)).size > maxBytes) throw new Error('Resource exceeds size limit')
     return fs.readFile(target)
   }
   const entry = (await catalog(file)).get(name)
   if (!entry) throw new Error(`Resource missing: ${name}`)
-  if (entry.uncompressedSize > limit) throw new Error('Resource exceeds 16 MiB')
+  return readArchiveEntry(file, entry, maxBytes)
+}
+async function readArchiveEntry(file: string, entry: yauzl.Entry, maxBytes: number): Promise<Buffer> {
+  if (entry.uncompressedSize > maxBytes) throw new Error('Resource exceeds size limit')
   const zip = await open(file)
   return bounded(async () => {
     try {

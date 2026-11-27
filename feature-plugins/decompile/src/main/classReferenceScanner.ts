@@ -5,9 +5,8 @@ import extractZip from '../../../../src/main/safeExtractZip'
 import type { DecompileReferenceReport, DecompileReferenceReportItem } from '../../../../src/shared/decompile'
 
 /**
- * Lightweight JVM class-file constant-pool scanner. Extracts UTF8 constants that look
- * like class references so ModMind can infer which third-party packages a mod actually
- * uses — even when the manifest omits them. Runs in pure Node without a JVM.
+ * Reads CONSTANT_Class entries from a JVM class file, including references omitted
+ * from the mod manifest. Runs in Node without starting a JVM.
  */
 
 const CLASS_MAGIC = 0xcafebabe
@@ -36,15 +35,14 @@ export function isBuiltinPackage(internalPackage: string): boolean {
 /** Parses the constant pool of one `.class` buffer and returns its class references. */
 export function scanClassFile(buffer: Buffer): ClassFileScan | null {
   if (buffer.length < 10 || buffer.readUInt32BE(0) !== CLASS_MAGIC) return null
-  const minor = buffer.readUInt16BE(4)
   const major = buffer.readUInt16BE(6)
-  if (major < 45 || major > 70 || minor > 65535) return null
+  if (major < 45 || major > 70) return null
   const count = buffer.readUInt16BE(8)
   if (count < 1 || count > 65_535) return null
   let offset = 10
   // Constant pool entries are 1-indexed; long/double occupy two slots.
   const utf8Entries: Array<{ index: number; text: string }> = []
-  const classNames: Array<{ nameIndex: number }> = []
+  const classNames: Array<{ index: number; nameIndex: number }> = []
   let index = 1
   while (index < count && offset + 3 <= buffer.length) {
     const tag = buffer.readUInt8(offset)
@@ -60,11 +58,13 @@ export function scanClassFile(buffer: Buffer): ClassFileScan | null {
       }
       case 7: // Class
         if (offset + 2 > buffer.length) return null
-        classNames.push({ nameIndex: buffer.readUInt16BE(offset) })
+        classNames.push({ index, nameIndex: buffer.readUInt16BE(offset) })
         offset += 2
         break
       case 8: // String
       case 16: // MethodType
+      case 19: // Module
+      case 20: // Package
         offset += 2
         break
       case 15: // MethodHandle
@@ -89,13 +89,15 @@ export function scanClassFile(buffer: Buffer): ClassFileScan | null {
     }
     index += 1
   }
-  if (!classNames.length) return { className: '', referencedClasses: [] }
+  if (index !== count || offset + 6 > buffer.length) return null
   const utf8ByIndex = new Map(utf8Entries.map((entry) => [entry.index, entry.text]))
-  const ownNameIndex = classNames[0].nameIndex
-  const selfName = utf8ByIndex.get(ownNameIndex) ?? ''
+  const thisClass = buffer.readUInt16BE(offset + 2)
+  const own = classNames.find(entry => entry.index === thisClass)
+  const selfName = own && utf8ByIndex.get(own.nameIndex)
+  if (!selfName) return null
   const referencedClasses: string[] = []
-  for (let position = 1; position < classNames.length; position += 1) {
-    const name = utf8ByIndex.get(classNames[position].nameIndex)
+  for (const entry of classNames) {
+    const name = utf8ByIndex.get(entry.nameIndex)
     if (name && name !== selfName) referencedClasses.push(name)
   }
   return { className: selfName, referencedClasses }

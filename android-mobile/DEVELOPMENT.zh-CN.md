@@ -15,7 +15,7 @@ git config --get branch.codex/mobile.merge
 
 - 本机手机目录：`E:\waterpail\桌面\新建文件夹\modmind-mobile`。本地仍是共享 Git 历史的 worktree，分支 `codex/mobile`；其上游为 `mobile/main`，手机远端为 `https://github.com/waterpail114514/modmind-mobile.git`。手机独立远端的默认分支是 `main`，与本地分支名不同。
 - 本机 `origin` 指向桌面仓库，兄弟目录 `../modmind` 也属于桌面工作区。不要凭默认 `origin` 或 `main` 名称决定推送目标，不要为了手机任务切换、清理或覆盖桌面工作。新克隆可能只有 `origin/main`，以本次实际检查为准。
-- 本机根 `node_modules` 是指向桌面依赖目录的 junction；不能递归清理它。手机自己的依赖在 `android-mobile/node_modules`。已有可用依赖时不用每轮重新安装。
+- 本机根 `node_modules` 已改为手机工作区的独立依赖目录，手机包的依赖仍在 `android-mobile/node_modules`。其他工作区若用 junction，安装或清理前先检查真实目标。已有可用依赖时不用每轮重新安装。
 - 先看任务相关服务与现有测试，再改代码。只做文档时无需连接手机、改安装包、运行收费 AI 或完整构建。保留其他对话的改动及暂存状态。
 - 产品主线是模组制作、整合包制作中的工作台和灵感台；图像、模型、文件、构建结果按当前任务接入，设置集中收纳。保持极简。桌面规范中的 1080px 最小窗口不适用于手机；手机需要检查实际窄屏、输入法和系统返回。
 
@@ -38,6 +38,10 @@ git config --get branch.codex/mobile.merge
 | 内置程序逻辑目录 | `/data/data/dev.modmind/files/u`；实际可执行 ELF 来自安装后的 native library 目录 |
 
 页面经受限 Java 桥访问同手机 Node 服务；不依赖电脑服务器、Termux 或云开发容器。AI / 图片仍调用在线模型服务；Gradle、Maven 等首次项目依赖不保证离线齐全。电脑用于开发、调试、打 APK，不是最终用户运行环境。
+
+手机端功能优先让用户在 ModMind 内完成配置、运行和结果查看。先查阅电脑端 `main` 的对应实现，沿用适合的模块边界、业务协议与验收口径，再适配 Android 运行层。游戏与服务端测试从 `feature-plugins/testing` 的入口、测试会话和证据格式查起。外部工具可用于先导验证，纳入交付前优先复用已有服务或通过模块接入 ModMind 的任务流程。
+
+基础 APK 保留主界面和通用能力。Java 运行时、游戏渲染器、较大的工具链与资源等优先按需提供，由 ModMind 管理版本、兼容性、完整性、空间、更新与清理。准备完成后的离线能力和首次下载分别验收。
 
 `dev.modmind.mobile.pilot`、电脑 `19085` 和 Termux 是早期方案。不要把它们当作当前默认。`namespace` 与安装 ID 不同也不是错误，不要为“统一名称”改掉它们。
 
@@ -192,11 +196,11 @@ try {
 powershell -NoProfile -ExecutionPolicy Bypass -File android-mobile/scripts/build-apk.ps1 -Variant both
 ```
 
-生成 debug / release，并执行各自完整 lint。默认不传 Variant 时只生成 release。主要输出：
+维护者环境生成 debug / release，并执行各自完整 lint。未配置维护者签名脚本的源码检出默认生成 debug。主要输出：
 
 - `android-mobile/android/app/build/outputs/apk/{debug,release}/app-*.apk`。
 - `android-mobile/android/app/build/reports/lint-results-{debug,release}.{xml,html}`。
-- `release/ModMind-Mobile-<versionName>-arm64.apk` 及 `.sha256`，供交付。
+- `release/ModMind-Mobile-<versionName>-build<versionCode>-arm64.apk` 及 `.sha256`，供交付。
 
 `scripts/verify-preview-release-phone.mjs` 需要**先安装、启动同一版本的 debug 包并完成 19087 转发**。它先在内存读取本地 token 与账号 / 三处模型绑定 / 项目 ID / 设置基线，再覆盖 release、重启、等待服务、比较基线，并检查包不含 DEBUGGABLE。安装 release 后不要再次调用 `phoneToken()`：release 不允许 `run-as`。版本不同的旧 debug 包不满足脚本当前健康检查前提。
 
@@ -204,11 +208,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File android-mobile/scripts/build
 node android-mobile/scripts/verify-preview-release-phone.mjs
 ```
 
-脚本开始前确认无运行任务。结果在 `test-results/preview-release/<versionName>/result.json`；同版本热修可能覆盖同目录，先按 versionCode / 哈希归档前一份证据。它验证 debug → release 的保留，不自动证明全部历史版本升级。发布包保持不可调试、关闭 WebView 检查；若恢复安装失败，明确告诉用户测试机可能仍是 debug，不能写“发布版真机验收完成”。
+脚本开始前确认无运行任务。build 30 起，结果在 `test-results/preview-release/<versionName>-build<versionCode>/result.json`。它验证 debug → release 的保留，不自动证明全部历史版本升级。发布包保持不可调试、关闭 WebView 检查；若恢复安装失败，明确告诉用户测试机可能仍是 debug，不能写“发布版真机验收完成”。
 
-改版本时同步 `android-mobile/package.json` / lockfile、`backend/server.ts` 的 `MOBILE_VERSION`、设置关于页和 Gradle `versionName` / `versionCode`，不要改根桌面版本。默认递增用户可见预览版本；用户明确要求保持 P1 时遵从要求，并递增 versionCode、保留同签名，以哈希区分构建。当前 P1 修复为 versionCode 9，不是固定的未来值。使用原有私有签名材料；当前 release 暂沿用本机预览证书，不是商店签名方案，不能在新机器自动生成另一把 key 后还宣称可覆盖原安装。
+旧预览证书到正式证书的迁移在这台 OPPO 上已经完成。后续调试包使用隔离测试机或模拟器，保有用户数据的主设备继续通过同一正式签名升级。
 
-构建和测试不等于授权发布：推送代码、上传 GitHub Release 按当前用户任务范围执行，先核对手机仓库远端。现有 `.github/workflows/assemble-release-assets.yml` 是分片附件恢复与哈希核验流程，不是 Android 原生构建或兼容测试。
+用户指定本次显示版本为 `1.0.0-preview.3`，Android 构建号为 30。后续更新按 versionCode 比较，打包时由 Gradle 校对移动端版本并生成后端构建号。APK 名称包含构建号以区分旧版同名 Preview。正式发行使用 ModMind 长期证书；从旧 Preview 首次迁移可用系统安装器直接覆盖，账户与项目保留。构建入口为 `android-mobile/scripts/build-apk.ps1 -Variant release`。签名步骤读取当前用户的本机凭据，也支持由环境提供密钥库、证书轮换记录与口令。长期备份应包含密钥库、可单独恢复的口令及轮换记录；签名材料存放在源码树外。
+
+发布流程由维护者单独运行。公开源码中的构建入口生成本地 APK。
 
 ## 5. 工具和旧脚本的边界
 

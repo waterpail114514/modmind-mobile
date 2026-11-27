@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="artifacts" path="home/.modmind-mobile/artifacts/" />
+    <files-path name="app-updates" path="home/.modmind-mobile/app-updates/" />
 </paths>

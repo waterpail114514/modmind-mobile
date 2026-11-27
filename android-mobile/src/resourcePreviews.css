@@ -1,0 +1,51 @@
+.file-row > .resource-thumbnail {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+}
+
+.resource-thumbnail img {
+  max-width: 24px;
+  max-height: 24px;
+  image-rendering: pixelated;
+}
+
+.resource-model-stage {
+  height: 260px;
+  min-width: 0;
+  background: var(--theme-surface);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.resource-model-placeholder {
+  display: grid;
+  height: 100%;
+  place-content: center;
+  justify-items: center;
+  padding: .8rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.resource-model-layers {
+  display: grid;
+  height: 100%;
+  place-items: center;
+}
+
+.resource-model-layers img {
+  grid-area: 1 / 1;
+  width: min(100%, 192px);
+  height: 192px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.resource-model-preview-mobile details .text-button {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}

@@ -2,7 +2,7 @@
 
 开发接手入口：[手机端开发手册](DEVELOPMENT.zh-CN.md)。先按手册连接与验证设备，再按下文准备运行时和了解功能范围。
 
-当前仅提供模组制作、整合包制作两个模式的基础工作流。应用标识 `dev.modmind`，安装门槛为 Android 10 / API 29、ARM64；与早期 `dev.modmind.mobile.pilot` 并存。低版本系统的实际兼容验证范围见[安卓兼容记录](ANDROID-COMPATIBILITY.zh-CN.md)。没有更改桌面入口，也没有删除旧版项目。
+此文记录安卓原型的起始范围和运行环境。应用标识 `dev.modmind`，安装门槛为 Android 10 / API 29、ARM64。当前版本、已交付功能和真机验收见[手机版说明](../README.mobile.zh-CN.md)及[安卓兼容记录](ANDROID-COMPATIBILITY.zh-CN.md)。
 
 ## 当前界面
 
@@ -14,21 +14,21 @@
 
 回复使用仓库现有 Marked 15.0.7 + DOMPurify（锁定版本）渲染与净化 Markdown，不保留原始 HTML 事件或远程图片；未另写 Markdown 解析器。模型、编辑器、文件工具均延迟加载。工具过程默认折叠为简短中文状态，原始 MCP 名称、运行时提示和 token 数据不占聊天正文。
 
-## 当前范围
+## 基础原型范围
 
 | 能力 | 已迁移 | 当前取舍 |
 | --- | --- | --- |
 | 工作台 AI | 登录账号、实际模型对话、MCP 项目读取与保存、构建/导出工具、持久历史、停止、结构化回复卡片 | 内置 Codex；没有桌面全部代理、插件和审批界面。原生命令与直接补丁工具关闭，项目修改经过 MCP |
 | 灵感台 | 只读对话、历史、手动保存项目知识 | AI 只读会话不能改项目或笔记；手动知识与工作台共享 |
 | 账号、额度、模型 | 网页设备授权、真实额度刷新、同步供应商模型与收费线路校验；自己的 API | 自定义 API 的余额由服务商统计；图片服务目前使用 ModMind 账号，不继承自定义文字 API |
-| 模组制作 | Fabric 1.21.1 模板、代码/配置编辑、恢复、手机 JDK 21 构建与 JAR 下载 | 没有 Forge/NeoForge、游戏启动和游戏内测试；首次 Gradle/Maven 依赖需联网 |
+| 模组制作 | 原型提供 Fabric 1.21.1 模板、代码和配置编辑、恢复、手机 JDK 21 构建与 JAR 下载 | Preview.19 的 Fabric、Quilt、Forge、NeoForge 构建条件和实测耗时见[真机验收](../docs/audits/2026-11-19-mobile-backlog/report.zh-CN.md) |
 | 整合包制作 | 创建项目、系统选择 JAR、移出/重新导入、配置编辑、标准 mrpack 导出 | 不接管外部实例，不关联桌面模块，不内置模组商店 |
 | 图像工坊 | 对话内确认单次一张 1024×1024、完成图 PNG 解码、历史、预览、保存到项目；JSON/SSE 响应 | 用户在对话卡片点击生成才申请图片授权，不自动重试。没有参考图编辑、去背、像素优化、JPEG/WebP 解码；真实服务出图单独记录 |
 | 3D 模型 | .bbmodel/直接 Java 几何体列表与路径打开、旋转缩放预览、新建立方体、首部件尺寸修改、源码编辑 | 使用已有场景渲染，不移植整个 Blockbench；静态、512 部件上限，外部贴图与 Java 贴图降级为素色，无动画、YSM、蒙皮工具 |
 
 ## 独立环境与数据
 
-Node 24.22.2、OpenJDK 21.0.13、Bash 5.2.37、Codex CLI 0.154.0 及依赖原生库随 APK 打包。可执行 ELF 位于 Android 安装的 native library 目录，JDK 逻辑目录通过链接及 `android/runtime-paths.c` 适配；保持 target SDK 35，没有通过降低目标 SDK 绕过可写目录执行限制。Node 的 V8 快照不作字符串改写。
+Node 24.22.2、OpenJDK 21.0.13、Bash 5.3.20、Codex CLI 0.154.0 及依赖原生库随 APK 打包。可执行 ELF 位于 Android 安装的 native library 目录，JDK 逻辑目录通过链接及 `android/runtime-paths.c` 适配；保持 target SDK 35，没有通过降低目标 SDK 绕过可写目录执行限制。Node 的 V8 快照不作字符串改写。
 
 Codex CLI 的 [官方安装文档](https://developers.openai.com/codex/cli) 没有承诺 Android 支持。本试验使用锁定的官方 ARM64 musl 二进制，已在这台 OPPO 的应用 UID 下验证 CLI、SDK、真实在线模型及 MCP 读写；这是本项目的设备适配结果，不能据此承诺所有安卓设备兼容。
 
@@ -55,7 +55,7 @@ Codex CLI 的 [官方安装文档](https://developers.openai.com/codex/cli) 没�
 | PNGJS 7.0.0 | [上游](https://github.com/pngjs/pngjs)，MIT | 纯 JS PNG 解码，代替没有当前 Android 构建的 Sharp；有 CRC、像素和容量限制 |
 | eventsource-parser 4.1.3 | [上游](https://github.com/rexxars/eventsource-parser)，MIT | 复用分块 SSE 解析，仅保存完成图，不将局部预览冒充结果 |
 
-原生组件许可与 JDK legal 文件随运行资源保留，JS 许可与 Codex LICENSE 合入 APK 的 THIRD_PARTY_NOTICES.txt。公开发行前仍需整理 GPL 组件的完整对应源码交付和发布签名；当前输出为内部调试包。
+原生组件许可与 JDK legal 文件随运行资源保留，JS 许可与 Codex LICENSE 合入 APK 的 THIRD_PARTY_NOTICES.txt。build 30 起同时交付独立签名的 APK、源码 ZIP 和各自的 SHA-256。源码包包含 Android 原生适配、ModMind 编译输入、Termux 配方及平台补丁、相关 GNU 组件与 Blockbench 源码。
 
 ## MCP、权限和容量
 
@@ -73,6 +73,6 @@ Codex CLI 的 [官方安装文档](https://developers.openai.com/codex/cli) 没�
 4. 下载官方 npm ARM64 包 `@openai/codex@0.154.0-linux-arm64`，将 tgz 路径交给 `node android-mobile/scripts/prepare-codex.mjs <归档>`；脚本按桌面 descriptor 校验 SHA-512 再提取，不接受未验证的镜像文件。
 5. 执行 `npm --prefix android-mobile run build`、`test`、`typecheck`、`apk`。APK 需要 JDK 17+、Android SDK/Build Tools 35；Windows 使用校验过的 ASCII 暂存目录。设置 ANDROID_SDK_ROOT / MODMIND_ANDROID_TOOLS 可覆盖本次机器的默认工具路径。
 
-默认输出 `android/app/build/outputs/apk/release/app-release.apk` 与根仓库 `release/ModMind-Mobile-<版本>-arm64.apk`；`-Variant debug` 生成调试包，`-Variant both` 生成两种包。打包对各变体执行完整 lint，API 兼容错误阻断构建，报告保存在 `android/app/build/reports/`。构建后逐个核对 APK 内 86 个 ELF、脚本 ZIP、页面资源和许可，避免构建过程剥离或替换工具。设备、授权、截图和临时项目放在忽略的 test-results/state 中，不提交令牌或账号数据。
+公开源码默认使用 Android 调试证书，输出可安装的 `android/app/build/outputs/apk/debug/app-debug.apk`。也可显式传入 `-Variant debug`。正式版的签名工具与证书由维护者单独保管。打包会运行对应变体的 lint，报告保存在 `android/app/build/reports/`，并检查 APK 中的 ARM64 运行时、页面资源和许可。设备、授权、截图和临时项目放在本机的 test-results 或 state 目录。
 
 实际通过和仍未验证的范围见 [VERIFICATION.md](VERIFICATION.md)。早期依赖 Termux 的结果保存在 VERIFICATION-pilot-1.md，不能代替独立版验收。

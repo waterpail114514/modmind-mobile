@@ -156,9 +156,9 @@ function restoreSnbtTypes(value: unknown, original: unknown): unknown {
   return value
 }
 
-function stringifyContent(value: RawRecord, format: FtbQuestBookFormat): string {
+function stringifyContent(value: RawRecord, format: FtbQuestBookFormat, useBoolean = false): string {
   return format === 'snbt'
-    ? `${stringifySnbt(value as Parameters<typeof stringifySnbt>[0], { pretty: true, skipComma: true, noTagListTab: true, tab: '  ', newline: '\n', quote: 'double' })}\n`
+    ? `${stringifySnbt(value as Parameters<typeof stringifySnbt>[0], { pretty: true, skipComma: true, noTagListTab: true, tab: '  ', newline: '\n', quote: 'double', useBoolean })}\n`
     : `${JSON.stringify(value, null, 2)}\n`
 }
 
@@ -169,6 +169,63 @@ async function readChapterFiles(root: string): Promise<Array<{ source: string; c
 }
 
 export { validateFtbQuestBook } from '../../../../src/shared/ftbQuestValidation'
+
+export function parseFtbQuestChapterSource(source:string,content:string) {
+  return chapterFromRaw(parseContent(content,source.toLowerCase().endsWith('.json5')?'json5':'snbt'),source)
+}
+
+export interface FtbQuestChanges {
+  tasks?: { id: string; item: string }[]
+  rewards?: ({ id: string; item: string; count: number } | { id: string; xp: number })[]
+  dependencies?: string[]
+}
+
+// Edit typed SNBT directly so fields outside the selected task survive without
+// passing boxed numbers or long arrays through JSON or the editor DTO.
+export function updateFtbQuestChapterSnbt(content: string, questId: string, changes: FtbQuestChanges): string {
+  for (const updates of [changes.tasks, changes.rewards]) {
+    if (updates && new Set(updates.map(value => value.id)).size !== updates.length) throw new Error('同一目标或奖励只能修改一次')
+  }
+  const chapter = asRecord(parseSnbt(content, { skipComma: true, useBoolean: true }))
+  const hasTypedArray = (value: unknown): boolean => {
+    if (ArrayBuffer.isView(value)) return true
+    return Boolean(value && typeof value === 'object' && Object.values(value).some(hasTypedArray))
+  }
+  // ftbq-nbt rewrites typed-array syntax and can emit signed bytes as unsigned values.
+  if (hasTypedArray(chapter)) throw new Error('章节含有需要原样保留的 SNBT 类型数组，请使用源文件编辑')
+  const object = (items: unknown, id: string, label: string): RawRecord => {
+    const matches = asList(items).map(asRecord).filter(item => text(plainSnbt(item.id)).trim() === id)
+    if (matches.length !== 1) throw new Error(`${label} ID 无法唯一定位：${id}`)
+    return matches[0]
+  }
+  const quest = object(chapter.quests, questId, '任务')
+  const setItem = (record: RawRecord, id: string) => {
+    if (typeof record.item === 'string') record.item = id
+    else record.item = { ...asRecord(record.item), id }
+  }
+  for (const change of changes.tasks ?? []) {
+    const task = object(quest.tasks, change.id, '目标')
+    if (task.type !== 'item') throw new Error('只能修改物品类型的目标')
+    setItem(task, change.item)
+  }
+  for (const change of changes.rewards ?? []) {
+    const reward = object(quest.rewards, change.id, '奖励')
+    if ('item' in change && reward.type === 'item') {
+      setItem(reward, change.item)
+      reward.count = new Int(change.count)
+    } else if ('xp' in change && reward.type === 'xp') reward.xp = new Int(change.xp)
+    else throw new Error('奖励类型和修改内容不匹配')
+  }
+  if (changes.dependencies) {
+    const retained = new Map(asList(quest.dependencies).map(value => [text(plainSnbt(value)).trim() || text(plainSnbt(asRecord(value).id)).trim(), value]))
+    quest.dependencies = changes.dependencies.map(id => retained.get(id) ?? id)
+  }
+  return stringifyContent(chapter, 'snbt', true)
+}
+
+export function parseFtbQuestRewardTableSource(source:string,content:string) {
+  return rewardTableFromRaw(parseContent(content,source.toLowerCase().endsWith('.json5')?'json5':'snbt'),source)
+}
 
 export async function readFtbQuestBook(project: ProjectInfo): Promise<FtbQuestBook> {
   return exclusive(project, () => readBook(project))
@@ -184,14 +241,12 @@ async function readBook(project: ProjectInfo): Promise<FtbQuestBook> {
   if (formats.size > 1) diagnostics.push({ severity: 'warning', code: 'mixed-format', message: '检测到 SNBT 和 JSON5 章节混用；保存时请先统一格式' })
   const chapters: FtbQuestDocumentChapter[] = []
   for (const file of files) {
-    const fileFormat: FtbQuestBookFormat = file.source.toLowerCase().endsWith('.json5') ? 'json5' : 'snbt'
-    try { chapters.push(chapterFromRaw(parseContent(file.content, fileFormat), file.source)) }
+    try { chapters.push(parseFtbQuestChapterSource(file.source,file.content)) }
     catch (error) { diagnostics.push({ severity: 'error', code: 'parse-failed', message: `${file.source} 无法解析：${error instanceof Error ? error.message : String(error)}` }) }
   }
   const rewardTables: FtbQuestRewardTable[] = []
   for (const file of tableFiles) {
-    const fileFormat: FtbQuestBookFormat = file.source.toLowerCase().endsWith('.json5') ? 'json5' : 'snbt'
-    try { rewardTables.push(rewardTableFromRaw(parseContent(file.content, fileFormat), file.source)) }
+    try { rewardTables.push(parseFtbQuestRewardTableSource(file.source,file.content)) }
     catch (error) { diagnostics.push({ severity: 'error', code: 'parse-failed', message: `${file.source} 无法解析：${error instanceof Error ? error.message : String(error)}` }) }
   }
   const baseline = revision(root, [...files, ...tableFiles])

@@ -1,11 +1,15 @@
+import { dataPackVersion } from './dataPack'
+
 export function dataPackStarterMetadata(minecraftVersion: string, name: string): string {
   const description = `${name} data pack`
-  const pack = minecraftVersion === '26.3'
-    ? { description, min_format: [121, 0], max_format: [121, 0] }
-    : { description, pack_format: minecraftVersion === '1.20.1' ? 15 : minecraftVersion === '1.20.6' ? 41 : 48 }
+  const modern = minecraftVersion === '26.3' ? [121, 0] : minecraftVersion === '1.21.11' ? [94, 1] : undefined
+  const legacyFormats: Record<string, number> = { '1.20.1': 15, '1.20.4': 26, '1.20.6': 41, '1.21.4': 61 }
+  const pack = modern
+    ? { description, min_format: modern, max_format: modern }
+    : { description, pack_format: legacyFormats[minecraftVersion] ?? 48 }
   return `${JSON.stringify({ pack }, null, 2)}\n`
 }
 
 export function dataPackStarterPath(minecraftVersion: string, path: string): string {
-  return minecraftVersion === '26.3' ? path.replace('/functions/', '/function/') : path
+  return dataPackVersion(minecraftVersion, '1.21') ? path.replace(/(^|\/)data\/([^/]+)\/functions\//, '$1data/$2/function/') : path
 }

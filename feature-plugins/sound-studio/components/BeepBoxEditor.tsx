@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react'
-const assetOrigin = 'modmind-feature://sound-studio'
+const desktopOrigin = 'modmind-feature://sound-studio'
 
-export default function BeepBoxEditor({ song, view, onChange }: { song: string; view: 'notes' | 'tracks' | 'settings'; onChange: (song: string, hasNotes: boolean) => void }): React.JSX.Element {
+export default function BeepBoxEditor({ song, view, onChange, mobile = false }: { mobile?: boolean; song: string; view: 'notes' | 'tracks' | 'settings'; onChange: (song: string, hasNotes: boolean) => void }): React.JSX.Element {
+  const assetOrigin = mobile ? 'https://studio.modmind.invalid' : desktopOrigin
   const frame = useRef<HTMLIFrameElement>(null)
   const initialSong = useRef(song)
   const onChangeRef = useRef(onChange)
@@ -29,7 +30,7 @@ export default function BeepBoxEditor({ song, view, onChange }: { song: string; 
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme-mode', 'style'] })
     window.addEventListener('message', receive)
     return () => { observer.disconnect(); window.removeEventListener('message', receive) }
-  }, [])
-  useEffect(() => { frame.current?.contentWindow?.postMessage({ type: 'modmind-beepbox:view', view }, assetOrigin) }, [view])
-  return <iframe ref={frame} className="sound-beepbox-frame" title="BeepBox 音乐编辑器" src={`${assetOrigin}/assets/beepbox/index.html` + (initialSong.current ? '#' + initialSong.current : '')} />
+  }, [assetOrigin])
+  useEffect(() => { frame.current?.contentWindow?.postMessage({ type: 'modmind-beepbox:view', view }, assetOrigin) }, [view, assetOrigin])
+  return <iframe ref={frame} className="sound-beepbox-frame" title="BeepBox 音乐编辑器" sandbox={mobile ? "allow-scripts allow-same-origin" : undefined} src={assetOrigin + (mobile ? "/beepbox/index.html" : "/assets/beepbox/index.html") + (initialSong.current ? '#' + initialSong.current : '')} />
 }

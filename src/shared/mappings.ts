@@ -1,3 +1,5 @@
+export const MAPPING_SOURCE_ROOT = 'https://mappings.dev'
+
 export interface MappingClassResult {
   version: string
   pagePath: string

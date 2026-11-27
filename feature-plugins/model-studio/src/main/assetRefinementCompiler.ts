@@ -10,7 +10,13 @@ import type {BlockbenchAction, BlockbenchProjectState, BlockbenchVector3} from "
 const MAX_REFINEMENTS = 64
 const MAX_KEYFRAMES = 120
 
-export function compileAssetRefinement(input: unknown, state: BlockbenchProjectState): AssetRefinementCandidate {
+export type RefinementState = Pick<BlockbenchProjectState,'revision'|'metadata'> & {
+  format:Pick<BlockbenchProjectState['format'],'id'>
+  cubes:Pick<BlockbenchProjectState['cubes'][number],'uuid'|'parentUuid'|'from'|'to'|'inflate'>[]
+  groups:Pick<BlockbenchProjectState['groups'][number],'uuid'|'name'>[]
+  animations:Pick<BlockbenchProjectState['animations'][number],'name'>[]
+}
+export function compileAssetRefinement(input: unknown, state: RefinementState): AssetRefinementCandidate {
   const program = normalizeRefinement(input)
   const diagnostics: AssetIntentDiagnostic[] = []
   const actions: BlockbenchAction[] = []

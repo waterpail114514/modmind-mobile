@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict'
+import path from 'node:path'
+
+export async function checkJavaRoles({page,rpc,project,output,source,pass}){
+  const result=await rpc('query',{operation:'java_roles',projectId:project.id})
+  assert.equal(result.runtime.major,21)
+  assert.equal(result.runtime.source,source)
+  assert.equal(result.game.minimumMajor,21)
+  assert.equal(result.build.minimumMajor,21)
+  assert.equal(result.build.targetMajor,21)
+  assert.equal(result.tools.major,21)
+  assert.ok(result.game.server.unpackedMiB>0)
+  assert.ok(result.availableBytes>0)
+  const button=name=>page.getByRole('button',{name,exact:true})
+  await button('切换项目').click()
+  await button('管理项目 '+project.name).click()
+  const dialog=page.getByRole('dialog',{name:'项目管理',exact:true})
+  await dialog.getByText('Java 运行环境',{exact:true}).click()
+  await dialog.getByText(new RegExp('JDK '+result.runtime.version.replaceAll('.','\\.'))).waitFor()
+  await dialog.getByText('1.21.1 · 最低 Java 21',{exact:true}).waitFor()
+  await dialog.getByText('JDK 21 起 · 游戏目标 Java 21',{exact:true}).waitFor()
+  await dialog.getByText('Vineflower · Java 21',{exact:true}).waitFor()
+  await dialog.getByText(/待下载.*首次展开/).waitFor()
+  await dialog.getByText('可用空间',{exact:true}).waitFor()
+  await page.screenshot({path:path.join(output,'java-roles.png')})
+  await button('关闭项目管理').click()
+  await dialog.waitFor({state:'detached'})
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),await page.evaluate(()=>innerWidth))
+  pass('实际运行时、游戏最低版本、构建目标、辅助工具和存储分别显示，打开面板不准备新组件')
+}

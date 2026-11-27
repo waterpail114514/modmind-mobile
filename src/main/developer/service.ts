@@ -115,7 +115,7 @@ export class DeveloperService {
     }
     return this.open(root)
   }
-  async open(directory: string): Promise<DeveloperState> {
+  async open(directory: string, remember = true): Promise<DeveloperState> {
     if (this.busy || this.building) throw new Error('请先停止当前开发任务')
     const root = await fs.realpath(directory)
     if ((await fs.lstat(directory)).isSymbolicLink()) throw new Error('请选择实际开发目录')
@@ -125,8 +125,10 @@ export class DeveloperService {
     if (project.format !== 'modmind-developer' || project.version !== 1 || !/^[a-z][a-z0-9-]{0,63}$/.test(project.id) || !['feature', 'studio'].includes(project.kind) || typeof project.name !== 'string' || project.sourceMode !== undefined && project.sourceMode !== 'package') throw new Error('请选择有效的 ModMind 开发工程')
     await this.close()
     this.project = { ...project, root, session: randomUUID() }; this.buildResult = null
-    await this.ensureInternal(root)
-    await this.remember(this.project!)
+    if (remember) {
+      await this.ensureInternal(root)
+      await this.remember(this.project!)
+    }
     return this.state(this.project!.session)
   }
   private async ensureInternal(root: string): Promise<void> {
@@ -190,6 +192,11 @@ export class DeveloperService {
     await this.writeData(session, file, Buffer.from(content, 'utf8'), revision)
     return { path: file, content, revision: hash(content) }
   }
+  async writeAsset(session:string,file:string,data:Buffer,revision:string|null):Promise<string>{
+    if(!file.startsWith('assets/'))throw Error('请在扩展 assets 目录内保存资源')
+    await this.writeData(session,file,data,revision)
+    return hash(data)
+  }
   private async writeData(session: string, file: string, content: Buffer, revision: string | null): Promise<void> {
     await this.serial(async () => {
       if (readonly(file)) throw new Error('SDK 与协议参考由应用管理')
@@ -240,7 +247,7 @@ export class DeveloperService {
     }
     return { sources, revision: hash(JSON.stringify(sources)) }
   }
-  async build(session: string): Promise<DeveloperBuild> {
+  async build(session: string, compilerBinary?:string): Promise<DeveloperBuild> {
     if (this.building) throw new Error('正在构建，请等待完成或停止')
     this.building = true
     const controller = new AbortController(); this.buildAbort = controller
@@ -256,7 +263,11 @@ export class DeveloperService {
       this.buildResult = null
     }
     this.stopRuntime()
-    const worker = new Worker(path.join(this.kit, 'build-worker.cjs'), { workerData: { root: project.root, kit: this.kit, kind: project.kind, sourceMode: project.sourceMode, sources: snapshot.sources, sourceRevision: snapshot.revision }, env: { ...process.env, ESBUILD_BINARY_PATH: path.join(this.kit, process.platform === 'win32' ? 'esbuild.exe' : 'esbuild') } })
+    const worker = new Worker(path.join(this.kit, 'build-worker.cjs'), {
+      workerData: { root: project.root, kit: this.kit, kind: project.kind, sourceMode: project.sourceMode, sources: snapshot.sources, sourceRevision: snapshot.revision, isolated:Boolean(compilerBinary) },
+      ...(compilerBinary?{resourceLimits:{maxOldGenerationSizeMb:224,maxYoungGenerationSizeMb:24}}:{}),
+      env: { ...process.env, ESBUILD_BINARY_PATH: compilerBinary??path.join(this.kit, process.platform === 'win32' ? 'esbuild.exe' : 'esbuild') }
+    })
     this.buildWorker = worker
     try {
       const result = await new Promise<DeveloperBuild>((resolve, reject) => {

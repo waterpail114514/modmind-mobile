@@ -1,3 +1,4 @@
+import { removeSolidImageBackground } from '../../../../src/shared/solidImageBackground'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -265,40 +266,8 @@ async function imageApiError(response: Response, apiKey: string): Promise<string
 async function removeSolidBackground(source: Buffer): Promise<Buffer> {
   const normalized = await sharp(source).ensureAlpha().png().toBuffer()
   const raw = await sharp(normalized).raw().toBuffer({ resolveWithObject: true })
-  const channels = raw.info.channels
-  if (channels < 4) throw new Error('无法读取图像颜色数据')
-
-  const corners = [
-    0,
-    (raw.info.width - 1) * channels,
-    ((raw.info.height - 1) * raw.info.width) * channels,
-    (((raw.info.height - 1) * raw.info.width) + raw.info.width - 1) * channels
-  ]
-  let bestColor = [raw.data[0], raw.data[1], raw.data[2]]
-  let bestCount = -1
-  const backgroundSamples = new Map<string, { count: number; color: number[] }>()
-  for (const corner of corners) {
-    const color = [raw.data[corner], raw.data[corner + 1], raw.data[corner + 2]]
-    const key = `${color[0] >> 4}:${color[1] >> 4}:${color[2] >> 4}`
-    if (!backgroundSamples.has(key)) backgroundSamples.set(key, { count: 0, color })
-    const sample = backgroundSamples.get(key)!
-    sample.count += 1
-    if (sample.count > bestCount) {
-      bestCount = sample.count
-      bestColor = sample.color
-    }
-  }
-
-  for (let index = 0; index < raw.data.length; index += channels) {
-    const distance = Math.sqrt(
-      (raw.data[index] - bestColor[0]) ** 2 +
-      (raw.data[index + 1] - bestColor[1]) ** 2 +
-      (raw.data[index + 2] - bestColor[2]) ** 2
-    )
-    if (distance <= 42) {
-      raw.data[index + 3] = distance <= 24 ? 0 : Math.round(((distance - 24) / 18) * 255)
-    }
-  }
+  if (raw.info.channels !== 4) throw new Error('无法读取图像颜色数据')
+  removeSolidImageBackground(raw.data, raw.info.width, raw.info.height)
   return sharp(raw.data, { raw: raw.info }).png().toBuffer()
 }
 

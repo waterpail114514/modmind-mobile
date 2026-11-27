@@ -1,0 +1,4 @@
+
+.sound-workbench{display:grid;gap:.8rem;min-width:0}
+.sound-workbench .task{display:grid;gap:.35rem;overflow-wrap:anywhere}
+.sound-workbench audio,.sound-workbench textarea{max-width:100%;width:100%}

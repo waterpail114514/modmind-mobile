@@ -1,28 +1,37 @@
+import {assertManagedPath} from './filePolicy'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomUUID,createHash } from 'node:crypto'
 import { PNG } from 'pngjs'
 import { normalizeImageGenerationRequest } from '../../src/shared/imageStudioRequest'
 import { networkFetch } from '../../src/main/networkRequest'
 import { openAiV1BaseUrl } from '../../src/main/deviceIntegration'
 import { scopedFilePath } from '../../src/main/scopedFilePath'
+import { withProjectMutation } from '../../src/main/projectMutation'
 import type { MobileWorkspace } from './workspace'
 import type { MobileAccount } from './account'
 import { mobileImageResponse } from './imageResponse'
+import type {PrivateDocuments} from './privateDocuments'
+import {MobileImageSettings} from './imageSettings'
 
 // PNGJS supplies a portable decoder; desktop Sharp has no Android binary here.
 function png(bytes: Buffer) {
-  if (bytes.length > 20 * 1024 * 1024 || bytes.length < 24 || bytes.subarray(0,8).toString('hex') !== '89504e470d0a1a0a') throw Error('手机试验版当前只接收不超过 20 MiB 的 PNG 图片')
+  if (bytes.length > 20 * 1024 * 1024 || bytes.length < 33 || bytes.subarray(0,8).toString('hex') !== '89504e470d0a1a0a') throw Error('手机试验版当前只接收不超过 20 MiB 的 PNG 图片')
   const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20)
   if (!width || !height || width * height > 16777216) throw Error('图片像素超过手机预览限制')
+  if(bytes[28]!==0)throw Error('请使用非交错 PNG 图片')
   const decoded = PNG.sync.read(bytes, { checkCRC: true })
   return { bytes: PNG.sync.write(decoded), width, height }
 }
 export class MobileAssets {
+  resource?:<T>(projectId:string,signal:AbortSignal|undefined,work:()=>Promise<T>)=>Promise<T>
+  readonly imageSettings:MobileImageSettings
+  private imageWork?:Promise<void>
   private startingImage=false
-  private imageTask?: { id: string; projectId: string; status: string; prompt: string; error?: string; result?: any; controller: AbortController }
-  constructor(private workspace: MobileWorkspace, private account: MobileAccount) {}
-  get busy() { return this.imageTask?.status === 'running' }
+  private imageTask?: { id: string; projectId: string; status: string; prompt: string; error?: string; result?: any; results?: any[]; controller: AbortController }
+  constructor(private workspace: MobileWorkspace, private account: MobileAccount,documents?:PrivateDocuments) {this.imageSettings=new MobileImageSettings(workspace.options.root,documents)}
+  get busy() { return this.startingImage||this.imageTask?.status === 'running' }
+  async close(){this.imageTask?.controller.abort();await this.imageWork}
   private imageRoot(id: string) { return path.join(this.workspace.options.root, 'images', id) }
   async images(input: any, ui: boolean) {
     if(input.operation!=='generate')return this.imageOperation(input,ui)
@@ -33,6 +42,12 @@ export class MobileAssets {
   private async imageOperation(input:any,ui:boolean){
     const project = await this.workspace.project(input.projectId)
     const root = this.imageRoot(project.id); await fs.mkdir(root, { recursive: true })
+    if(input.operation==='info')return this.imageSettings.info(project.id)
+    if(['configure','discover','preset_save'].includes(input.operation)){
+      if(!ui)throw Error('图片 API 与预设仅可在手机界面修改')
+      if(this.busy)throw Error('请先等待图片生成完成，再修改接口或预设')
+      return input.operation==='configure'?this.imageSettings.configure(input):input.operation==='discover'?this.imageSettings.discover():this.imageSettings.preset(project.id,input)
+    }
     const receipt=async(id:string)=>{
       if(!/^[a-f0-9-]{36}$/.test(id))throw Error('图片请求标识无效')
       if(this.imageTask?.id===id&&this.imageTask.projectId===project.id){const {controller,...value}=this.imageTask;return value}
@@ -61,39 +76,59 @@ export class MobileAssets {
     }
     if (input.operation === 'apply') {
       if (!/\.png$/i.test(input.path) || input.path.split(/[\\/]/).some((p: string) => p.startsWith('.')) || input.path.length > 512) throw Error('请填写项目内的 PNG 路径')
-      const file = await scopedFilePath(project.path, input.path)
-      const exists = await fs.lstat(file).then(() => true).catch(e => { if (e.code !== 'ENOENT') throw e; return false })
-      if (exists) throw Error('目标文件已存在，请换一个名称，避免覆盖已有贴图')
       const source = await scopedFilePath(root, input.imageId + '.png'); const value = png(await fs.readFile(source))
-      await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(await scopedFilePath(project.path, input.path), value.bytes, { flag: 'wx' })
-      return { saved: true, path: input.path, width: value.width, height: value.height }
+      return withProjectMutation(project.path, async () => {
+        const file = await scopedFilePath(project.path, input.path)
+        const exists = await fs.lstat(file).then(() => true).catch(e => { if (e.code !== 'ENOENT') throw e; return false })
+        if (exists) throw Error('目标文件已存在，请换一个名称，避免覆盖已有贴图')
+        await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(await scopedFilePath(project.path, input.path), value.bytes, { flag: 'wx' })
+        return { saved: true, path: input.path, width: value.width, height: value.height }
+      })
     }
     if (input.operation === 'cancel') { if (this.imageTask?.projectId === project.id) this.imageTask.controller.abort(); return { cancelled: true } }
     if (!ui || input.operation !== 'generate') throw Error('请在对话内确认生成图片')
     const requestId=input.requestId||randomUUID(),existing=await receipt(requestId)
-    if(existing){if(existing.prompt!==input.prompt)throw Error('图片请求与原描述不一致');return {accepted:true,taskId:existing.id,status:existing.status}}
-    if (this.busy) throw Error('已有图片正在生成')
-    if ((await fs.readdir(root)).filter(n => n.endsWith('.png')).length >= 32) throw Error('手机试验版每个项目最多保留 32 张图片')
-    const request = normalizeImageGenerationRequest({ prompt: input.prompt, size: '1024x1024', quality: 'medium', count: 1, style: 'free' }, 'manual')
+    const custom=await this.imageSettings.custom(),info=await this.imageSettings.info(project.id),caps=info.provider.capabilities
+    const parameters={size:input.size??'1024x1024',quality:input.quality??'medium',count:input.count??1,style:input.style??'free'}
+    const references:Array<{path:string;revision:string;bytes:Buffer}>=[]
+    for(const reference of input.references??[]){
+      const file=await scopedFilePath(project.path,assertManagedPath(reference.path)),stat=await fs.stat(file);if(!stat.isFile()||stat.size>4*1024*1024)throw Error('参考图需为不超过 4 MiB 的 PNG')
+      const bytes=await fs.readFile(file),revision=createHash('sha256').update(bytes).digest('hex');if(revision!==reference.revision)throw Error('参考图已变化，请重新选择：'+reference.path);const decoded=png(bytes);if(decoded.width*decoded.height>1048576)throw Error('每张参考图最多 1048576 像素');references.push({path:reference.path,revision,bytes:decoded.bytes})
+    }
+    if(references.length>caps.maxReferences||parameters.count>caps.maxCount||!caps.sizes.includes(parameters.size)||!caps.qualities.includes(parameters.quality))throw Error('所选图片参数超出当前接口已配置的能力，请检查尺寸、质量、数量和参考图')
+    const fingerprint=createHash('sha256').update(JSON.stringify({prompt:input.prompt,parameters,references:references.map(({bytes,...v})=>v),provider:custom?{baseUrl:custom.baseUrl,model:custom.model}:info.provider.kind})).digest('hex')
+    if(existing){if(existing.prompt!==input.prompt||existing.fingerprint&&existing.fingerprint!==fingerprint)throw Error('图片请求参数与原确认不一致，请创建新的请求');return {accepted:true,taskId:existing.id,status:existing.status}}
+    if (this.imageTask?.status==='running') throw Error('已有图片正在生成')
+    if ((await fs.readdir(root)).filter(n => n.endsWith('.png')).length + parameters.count > 32) throw Error('手机试验版每个项目最多保留 32 张图片')
+    const request = normalizeImageGenerationRequest({ prompt: input.prompt,...parameters,referenceImages:references.map(v=>'data:image/png;base64,'+v.bytes.toString('base64')) }, 'manual')
     const requestRoot=path.join(root,'requests');await fs.mkdir(requestRoot,{recursive:true})
     for(const name of await fs.readdir(requestRoot))if(/^[a-f0-9-]{36}\.json$/.test(name)){const file=path.join(requestRoot,name);if((await fs.stat(file)).mtimeMs<Date.now()-7*86400000)await fs.rm(file,{force:true})}
     if((await fs.readdir(requestRoot)).length>=128)throw Error('近期图片请求已达手机容量限制，请稍后再生成')
     const task = { id: requestId, projectId: project.id, prompt:input.prompt,status: 'running', controller: new AbortController() } as NonNullable<typeof this.imageTask>
     this.imageTask = task
-    const persist=async()=>{const data=JSON.stringify({id:task.id,prompt:task.prompt,status:task.status,error:task.error,result:task.result});for(const file of [path.join(root,'task.json'),path.join(requestRoot,task.id+'.json')]){await fs.writeFile(file+'.pending',data);await fs.rename(file+'.pending',file)}}
+    const results:any[]=[];task.results=results
+    const persist=async()=>{const data=JSON.stringify({id:task.id,prompt:task.prompt,fingerprint,parameters,references:references.map(({bytes,...v})=>v),status:task.status,error:task.error,result:task.result,results});for(const file of [path.join(root,'task.json'),path.join(requestRoot,task.id+'.json')]){await fs.writeFile(file+'.pending',data);await fs.rename(file+'.pending',file)}}
     await persist()
-    void (async () => {
+    this.imageWork=(async () => {
       const timeout = setTimeout(() => task.controller.abort(), 300000)
       try {
-        const lease = await this.account.imageLease(task.controller.signal)
+        const lease:any = custom?{...custom,provider:'custom'}:await this.account.imageLease(task.controller.signal)
         // A single explicit request: generation is never retried automatically.
         const stream = lease.provider === 'secondary' || lease.provider === 'ls'
-        const response = await networkFetch(openAiV1BaseUrl(lease.baseUrl) + '/images/generations', { method: 'POST', headers: { Authorization: 'Bearer ' + lease.apiKey, 'Content-Type': 'application/json' }, signal: task.controller.signal, body: JSON.stringify({ model: lease.model, prompt: request.prompt, size: request.size, quality: request.quality, moderation:'auto', n: 1, ...(stream?{stream:true,partial_images:0}:{}) }) })
+        for(let index=0;index<request.count;index++){
+        task.controller.signal.throwIfAborted()
+        const prompt=(request.style==='minecraft'?'Minecraft pixel art asset, crisp hard-edged pixels, no gradients, no shadows. ':'')+request.prompt
+        let body:string|FormData,headers:Record<string,string>={Authorization:'Bearer '+lease.apiKey}
+        if(references.length){const form=new FormData();for(const [name,value]of Object.entries({model:lease.model,prompt,size:request.size,quality:request.quality,n:'1'}))form.set(name,String(value));references.forEach((reference,i)=>form.append('image[]',new Blob([new Uint8Array(reference.bytes)],{type:'image/png'}),'reference-'+i+'.png'));body=form}
+        else{headers['Content-Type']='application/json';body=JSON.stringify({model:lease.model,prompt,size:request.size,quality:request.quality,moderation:'auto',n:1,...(stream?{stream:true,partial_images:0}:{})})}
+        const response = await networkFetch(openAiV1BaseUrl(lease.baseUrl) + (references.length?'/images/edits':'/images/generations'), { method: 'POST', headers, signal: task.controller.signal,body })
         if (!response.ok) throw Error('图片生成失败（' + response.status + '），请先核对额度后再决定是否重试')
-        const value = png(await mobileImageResponse(response,task.controller.signal)), id = randomUUID()
-        const image = { id, prompt: request.prompt, model: lease.model, createdAt: new Date().toISOString(), width: value.width, height: value.height }
+        const bytes=await mobileImageResponse(response,task.controller.signal),decode=async()=>png(bytes),value=this.resource?await this.resource(project.id,task.controller.signal,decode):await decode(), id = randomUUID()
+        const image = { id, prompt: request.prompt, model: lease.model,parameters,references:references.map(({bytes,...v})=>v),createdAt: new Date().toISOString(), width: value.width, height: value.height }
         await fs.writeFile(path.join(root,id+'.png'),value.bytes,{flag:'wx'}); await fs.writeFile(path.join(root,id+'.json'),JSON.stringify(image),{flag:'wx'})
-        task.result = image; task.status = 'completed'
+        results.push(image);task.result = image;await persist()
+        }
+        task.status = 'completed'
       } catch (error) { task.status = task.controller.signal.aborted ? 'cancelled' : 'failed'; task.error = task.controller.signal.aborted ? '已停止等待。服务商可能仍在生成，请先核对额度再重试' : error instanceof Error ? error.message : '图片生成失败' }
       finally { clearTimeout(timeout); await persist().catch(()=>{task.error='图片请求状态未能保存，请核对额度后再重试'}) }
     })()

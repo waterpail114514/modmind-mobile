@@ -72,10 +72,14 @@ const sendSong = (type) => {
   if (type !== 'ready' && song === lastSong) return
   lastSong = song
   const hasNotes = editor.doc.song.channels.some(channel => channel.bars.some(patternNumber => patternNumber > 0 && channel.patterns[patternNumber - 1]?.notes.length))
-  window.parent.postMessage({ type: 'modmind-beepbox:' + type, song, hasNotes }, '*')
+  window.parent.postMessage({ type: 'modmind-beepbox:' + type, song, hasNotes }, location.hostname === 'studio.modmind.invalid' ? 'https://appassets.androidplatform.net' : '*')
 }
 window.addEventListener('message', (event) => {
-  if (event.source !== window.parent || !['null', 'file://'].includes(event.origin) && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(event.origin) || !event.data) return
+  if (event.source !== window.parent || !['null', 'file://', 'https://appassets.androidplatform.net'].includes(event.origin) && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(event.origin) || !event.data) return
+  if (event.data.type === 'modmind-beepbox:snapshot' && event.origin === 'https://appassets.androidplatform.net') {
+    event.source.postMessage({type:'modmind-beepbox:snapshot', id:event.data.id, song:editor.doc.song.toBase64String()}, event.origin)
+    return
+  }
   if (event.data.type === 'modmind-beepbox:view' && ['notes', 'tracks', 'settings'].includes(event.data.view)) {
     document.documentElement.dataset.view = event.data.view
     editor.doc.notifier.changed()
@@ -112,6 +116,26 @@ window.addEventListener('message', (event) => {
   if (palette.accent && palette.panel) document.documentElement.style.setProperty('--fifth-note', `color-mix(in srgb, ${palette.accent} 12%, ${palette.panel})`)
   editor.doc.notifier.changed()
 })
+if (location.hostname === 'studio.modmind.invalid') {
+  const listen = document.createElement('button')
+  listen.type = 'button'
+  listen.className = 'modmind-mobile-listen'
+  listen.textContent = '试听'
+  listen.addEventListener('click', () => {
+    if (editor.doc.synth.playing) editor.doc.synth.pause()
+    else editor.doc.synth.play()
+    listen.textContent = editor.doc.synth.playing ? '停止试听' : '试听'
+  })
+  document.body.appendChild(listen)
+  window.addEventListener('message', event => {
+    if(event.source===parent && event.origin==='https://appassets.androidplatform.net' && event.data?.type==='modmind-beepbox:pause'){
+      editor.doc.synth.pause(); listen.textContent='试听'
+    }
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { editor.doc.synth.pause(); listen.textContent = '试听' }
+  })
+}
 sendSong('ready')
 updateTrackNavigation()
 window.setInterval(() => { sendSong('changed'); translateUi(); updateTrackNavigation() }, 350)

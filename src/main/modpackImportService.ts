@@ -119,7 +119,7 @@ function cleanLoaderVersion(value: unknown): string | undefined {
   return text && text.length <= 120 && /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/.test(text) ? text : undefined
 }
 
-function inferDependencyLoader(value: unknown): { loader?: JavaLoaderKind; loaderVersion?: string } {
+export function inferDependencyLoader(value: unknown): { loader?: JavaLoaderKind; loaderVersion?: string } {
   const dependencies = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   const loader = loaderFromText(Object.keys(dependencies).join(' '))
   if (!loader) return {}
@@ -193,7 +193,7 @@ async function findInstanceRoot(source: string): Promise<{ root: string; format:
   return { root: source, format: 'instance' }
 }
 
-function parseModrinthFiles(value: unknown, expandMirrors = true): ExternalModpackInspection['remoteFiles'] {
+export function parseModrinthFiles(value: unknown, expandMirrors = true): ExternalModpackInspection['remoteFiles'] {
   if (!Array.isArray(value)) throw new Error('Modrinth 清单缺少有效的 files 数组')
   const files: ExternalModpackInspection['remoteFiles'] = []
   for (const [index, entry] of (value as ModrinthFile[]).entries()) {

@@ -1,0 +1,72 @@
+.snapshot-comparison {
+  display: grid;
+  gap: .6rem;
+  min-width: 0;
+}
+
+.snapshot-comparison .snapshot-toolbar {
+  padding-inline: 0;
+}
+
+.snapshot-point {
+  display: grid;
+  gap: .2rem;
+  margin: 0;
+}
+
+.snapshot-point strong,
+.snapshot-path,
+.snapshot-fingerprints dd {
+  overflow-wrap: anywhere;
+}
+
+.snapshot-point small,
+.snapshot-file-row small {
+  color: var(--theme-muted);
+}
+
+.snapshot-counts {
+  margin-block: .25rem 0;
+}
+
+.snapshot-file-list {
+  max-height: 320px;
+  overflow: auto;
+}
+
+.snapshot-file-row {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  width: 100%;
+  gap: .55rem;
+  padding: .4rem .25rem;
+  border-bottom: 1px solid var(--theme-line);
+}
+
+.snapshot-file-row span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.snapshot-file-row small {
+  flex-shrink: 0;
+}
+
+.snapshot-version pre {
+  margin-block: .35rem;
+  padding: .6rem;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+  background: var(--theme-surface);
+  font: 12px/1.5 ui-monospace, monospace;
+}
+
+.snapshot-fingerprints dd {
+  margin: .25rem 0 .6rem;
+  font: 11px ui-monospace, monospace;
+}

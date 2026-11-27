@@ -1,9 +1,10 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Int, parse as parseSnbt } from 'ftbq-nbt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectInfo } from '../shared/types'
-import { listFtbQuestBackups, readFtbQuestBook, restoreFtbQuestBackup, saveFtbQuestBook, validateFtbQuestBook } from "../../feature-plugins/ftb-quests/src/main/ftbQuestBookService"
+import { listFtbQuestBackups, readFtbQuestBook, restoreFtbQuestBackup, saveFtbQuestBook, updateFtbQuestChapterSnbt, validateFtbQuestBook } from "../../feature-plugins/ftb-quests/src/main/ftbQuestBookService"
 
 const roots: string[] = []
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))) })
@@ -36,6 +37,36 @@ async function makeBook(): Promise<ProjectInfo> {
 }
 
 describe('FTB Quests book service', () => {
+  it('patches a selected SNBT quest without changing unknown NBT tag types or original IDs', () => {
+    const original = `{
+      id: "1BCDEF0123456789"
+      title: "Typed book"
+      unknown: { enabled: true, max: 9223372036854775807L, small: -1b, weight: 2s }
+      quests: [{
+        id: "2123456789ABCDEF"
+        dependencies: [{ id: "3123456789ABCDEF", note: "keep" }]
+        tasks: [{ id: "4123456789ABCDEF", type: "item", item: { id: "minecraft:stone", components: { "mod:test": 2L } }, flag: 1b }]
+        rewards: [{ id: "5123456789ABCDEF", type: "xp", xp: 5, custom: 0.5f }]
+      }, { id: "3123456789ABCDEF", title: "First" }]
+    }`
+    const saved = updateFtbQuestChapterSnbt(original, '2123456789ABCDEF', {
+      tasks: [{ id: '4123456789ABCDEF', item: 'minecraft:wheat' }],
+      rewards: [{ id: '5123456789ABCDEF', xp: 12 }],
+      dependencies: ['3123456789ABCDEF']
+    })
+    const parse = (value: string) => parseSnbt(value, { skipComma: true, useBoolean: true }) as Record<string, any>
+    const before = parse(original), after = parse(saved)
+    expect(after.unknown).toEqual(before.unknown)
+    expect(after.unknown.max).toBe(9223372036854775807n)
+    expect(after.id).toBe(before.id)
+    expect(after.quests[1]).toEqual(before.quests[1])
+    expect(after.quests[0].id).toBe(before.quests[0].id)
+    expect(after.quests[0].dependencies).toEqual(before.quests[0].dependencies)
+    expect(after.quests[0].tasks[0]).toEqual({ ...before.quests[0].tasks[0], item: { ...before.quests[0].tasks[0].item, id: 'minecraft:wheat' } })
+    expect(after.quests[0].rewards[0]).toEqual({ ...before.quests[0].rewards[0], xp: new Int(12) })
+    expect(() => updateFtbQuestChapterSnbt(original, '2123456789ABCDEF', { tasks: [{ id: 'missing', item: 'minecraft:wheat' }] })).toThrow(/目标 ID/)
+    expect(() => updateFtbQuestChapterSnbt('{quests:[{id:"Q1",unknown:[L; 9223372036854775807]}]}', 'Q1', { dependencies: [] })).toThrow(/类型数组/)
+  })
   it('round-trips typed NBT through IPC primitives and updates the save baseline', async () => {
     const pack = await makeBook()
     const file = path.join(pack.path, 'overrides/config/ftbquests/quests/chapters/start.snbt')

@@ -1,0 +1,34 @@
+{
+  "artifacts": [
+    {
+      "file": "org.eclipse.jgit-7.3.0.202506031305-r.jar",
+      "url": "https://repo.maven.apache.org/maven2/org/eclipse/jgit/org.eclipse.jgit/7.3.0.202506031305-r/org.eclipse.jgit-7.3.0.202506031305-r.jar",
+      "sha256": "c4c4e1a3eb1afe9dc6a9c93b1c8906eaaab9a5a9cdb5c95de4cc80eff4ca0dc1",
+      "bytes": 3300314
+    },
+    {
+      "file": "JavaEWAH-1.2.3.jar",
+      "url": "https://repo.maven.apache.org/maven2/com/googlecode/javaewah/JavaEWAH/1.2.3/JavaEWAH-1.2.3.jar",
+      "sha256": "d65226949713c4c61a784f41c51167e7b0316f93764398ebba9e4336b3d954c2",
+      "bytes": 170567
+    },
+    {
+      "file": "slf4j-api-1.7.36.jar",
+      "url": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/1.7.36/slf4j-api-1.7.36.jar",
+      "sha256": "d3ef575e3e4979678dc01bf1dcce51021493b4d11fb7f1be8ad982877c16a1c0",
+      "bytes": 41125
+    },
+    {
+      "file": "commons-codec-1.18.0.jar",
+      "url": "https://repo.maven.apache.org/maven2/commons-codec/commons-codec/1.18.0/commons-codec-1.18.0.jar",
+      "sha256": "ba005f304cef92a3dede24a38ad5ac9b8afccf0d8f75839d6c1338634cf7f6e4",
+      "bytes": 373045
+    },
+    {
+      "file": "gson-2.13.1.jar",
+      "url": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.13.1/gson-2.13.1.jar",
+      "sha256": "94855942d4992f112946d3de1c334e709237b8126d8130bf07807c018a4a2120",
+      "bytes": 286972
+    }
+  ]
+}

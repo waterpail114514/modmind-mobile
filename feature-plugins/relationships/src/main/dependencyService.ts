@@ -287,7 +287,7 @@ export class DependencyService {
     return (await readManifest(this.javaProject())).dependencies
   }
 
-  async install(input: DependencyInstallInput): Promise<ManagedDependency> {
+  async install(input: DependencyInstallInput, signal?:AbortSignal, maxBytes=MAX_DOWNLOAD_BYTES): Promise<ManagedDependency> {
     const project = this.javaProject()
     if (project.kind === 'server-plugin') throw new Error('运行插件请使用插件依赖工具；编译 API 使用 Maven 坐标')
     const projectId = safeSegment(input.projectId, '项目 ID')
@@ -317,10 +317,10 @@ export class DependencyService {
       sources: [{ id: 'modrinth-cdn', label: 'Modrinth CDN', url: file.url, headers: { 'User-Agent': `ModMind/${this.productVersion} (dependency-center)` } }],
       destination: temporary,
       ...(expectedHash ? { expectedHash } : {}),
-      maxBytes: MAX_DOWNLOAD_BYTES,
+      maxBytes: Math.min(maxBytes,MAX_DOWNLOAD_BYTES),
       timeoutMs: 120_000,
       retriesPerSource: 2,
-      signal: AbortSignal.timeout(120_000)
+      signal: AbortSignal.any([AbortSignal.timeout(120_000),...(signal?[signal]:[])])
     })
 
     const manifest = await readManifest(project)
@@ -431,6 +431,9 @@ export class DependencyService {
         warnings.push(`旧依赖没有 SHA-512 锁定值，建议重新安装：${dependency.name}`)
       }
     }
+    const gradle=await gradleFile(project).catch(()=>null)
+    if(!gradle)errors.push('构建文件缺失，受管依赖声明尚未核实')
+    else for(const dependency of dependencies)if(!gradle.source.split(/\r?\n/).some(line=>line.trim()===gradleLine(project,dependency,gradle.kotlin).trim()))errors.push('构建文件缺少受管声明：'+dependency.name)
     return { success: !errors.length, checked: dependencies.length, errors, warnings }
   }
 

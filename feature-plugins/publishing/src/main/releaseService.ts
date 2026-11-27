@@ -14,7 +14,7 @@ import type { ProjectInfo } from '../../../../src/shared/types'
 import { isJavaLoader, platformLabel } from '../../../../src/shared/projectPlatform'
 import { createModrinthPackArchive, isModpackProject, readModpackManifest } from '../../../../src/main/modpackService'
 import { listModpackContent } from '../../../modpack-content/src/main/modpackContentInventoryService'
-import { readAddonRelationships } from '../../../relationships/src/main/addonRelationshipService'
+import { platformRelationships } from './releaseRelationships'
 
 export interface ReleaseSecrets {
   modrinthToken: string
@@ -93,19 +93,6 @@ async function readDependencies(project: ProjectInfo): Promise<ManagedDependency
   } catch {
     return []
   }
-}
-
-async function platformRelationships(project: ProjectInfo, provider: 'modrinth' | 'curseforge'): Promise<Array<{ projectId: string; slug?: string; role: 'required' | 'optional' }>> {
-  const manifest = await readAddonRelationships(project)
-  const relationships: Array<{ projectId: string; slug?: string; role: 'required' | 'optional' }> = []
-  for (const entry of manifest.relationships.filter((relationship) => !relationship.automatic && relationship.role !== 'test')) {
-    if (entry.provider === 'private') throw new Error(`${entry.name} 是私人定制前置，无法在 ${provider === 'modrinth' ? 'Modrinth' : 'CurseForge'} 建立可靠的发布关系`)
-    const link = entry.platformLinks?.[provider]
-      ?? (entry.provider === provider && entry.projectId ? { projectId: entry.projectId, slug: entry.slug } : undefined)
-    if (!link) throw new Error(`${entry.name} 尚未匹配到 ${provider === 'modrinth' ? 'Modrinth' : 'CurseForge'} 项目，不能一键发布`)
-    relationships.push({ projectId: link.projectId, slug: link.slug, role: entry.role === 'optional' ? 'optional' : 'required' })
-  }
-  return relationships
 }
 
 async function findArtifact(project: ProjectInfo): Promise<{ path: string; size: number } | null> {

@@ -60,3 +60,4 @@ html, body, #beepboxEditorContainer { background: var(--editor-background); colo
   :root[data-view='settings'] .beepboxEditor { grid-template-areas: 'settings-area'; }
   :root[data-view='settings'] .beepboxEditor :is(.pattern-area, .track-area) { display: none; }
 }
+.modmind-mobile-listen{position:fixed;right:8px;bottom:8px;padding:6px 12px;min-height:36px;border:1px solid var(--modmind-line);border-radius:6px;background:var(--modmind-panel);color:var(--modmind-text);z-index:5}

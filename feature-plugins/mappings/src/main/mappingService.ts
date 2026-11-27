@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { MAPPING_SOURCE_ROOT } from "../../../../src/shared/mappings"
 import type {
   MappingClassDetail,
   MappingClassResult,
@@ -8,9 +9,7 @@ import type {
 import { fetchTextWithRetry } from "../../../../src/main/networkRequest"
 import { readValidatedTextCache } from "../../../../src/main/validatedTextCache"
 
-const SOURCE_ROOT = 'https://mappings.dev'
-
-interface MappingIndex {
+export interface MappingIndex {
   namespaces: string[]
   classes: MappingClassResult[]
 }
@@ -43,11 +42,11 @@ function htmlText(value: string): string {
   return decodeHtml(value.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
 }
 
-function normalizeClassName(value: string): string {
+export function normalizeClassName(value: string): string {
   return value.trim().replaceAll('.', '/').replace(/^\/+/, '').replace(/\.html$/i, '')
 }
 
-function parseIndexScript(version: string, script: string): MappingIndex {
+export function parseIndexScript(version: string, script: string): MappingIndex {
   const start = script.indexOf('`')
   const end = script.lastIndexOf('`')
   if (start < 0 || end <= start) throw new Error(`Mappings ${version} 类索引格式无效`)
@@ -80,13 +79,7 @@ function mappingCells(value: string): Array<{ style: string; text: string }> {
   return cells
 }
 
-function parseClassPage(
-  result: MappingClassResult,
-  html: string,
-  sourceUrl: string,
-  cached: boolean,
-  memberQuery?: string
-): MappingClassDetail {
+export function parseClassPage(result: MappingClassResult, html: string): Pick<MappingClassDetail, 'declaration' | 'members'> {
   const titleMatch = html.match(/<div class="A"><p>([\s\S]*?)<\/p>/)
   const declaration = titleMatch ? htmlText(titleMatch[1]) : Object.values(result.names)[0]
   const classTable = html.match(/<p class="C"><\/p><table><tbody>([\s\S]*?)<\/tbody><\/table><p class="L"><\/p>/)
@@ -119,11 +112,34 @@ function parseClassPage(
     }
   }
 
-  const query = memberQuery?.trim().toLowerCase()
-  const filteredMembers = query
-    ? members.filter((member) => `${member.type} ${Object.values(member.names).join(' ')}`.toLowerCase().includes(query))
-    : members
-  return { ...result, sourceUrl, declaration, cached, members: filteredMembers.slice(0, 250) }
+  return { declaration, members }
+}
+
+export function filterMappingMembers(members: MappingMember[], queryInput?: string, kind?: MappingMember['kind']): MappingMember[] {
+  const query = queryInput?.trim().toLowerCase()
+  if (!query && !kind) return members
+  return members.filter(member => (!kind || member.kind === kind) && (!query ||
+    `${member.type} ${Object.values(member.names).join(' ')}`.toLowerCase().includes(query)))
+}
+
+export function rankMappingClasses(index: MappingIndex, query: string): MappingClassResult[] {
+  const normalizedQuery = normalizeClassName(query).toLowerCase()
+  const hasPackage = normalizedQuery.includes('/')
+  const ranked = index.classes.flatMap((entry) => {
+    let best = Number.POSITIVE_INFINITY
+    for (const name of Object.values(entry.names)) {
+      const normalized = normalizeClassName(name).toLowerCase()
+      const simple = normalized.slice(normalized.lastIndexOf('/') + 1)
+      const target = hasPackage ? normalized : simple
+      const position = target.indexOf(normalizedQuery)
+      if (position < 0) continue
+      const score = (position === 0 ? 0 : 10_000 + position) + target.length - normalizedQuery.length
+      best = Math.min(best, score)
+    }
+    return Number.isFinite(best) ? [{ entry, score: best }] : []
+  })
+  ranked.sort((left, right) => left.score - right.score)
+  return ranked.map(({ entry }) => entry)
 }
 
 export class MappingService {
@@ -150,7 +166,7 @@ export class MappingService {
     const version = validateVersion(versionInput)
     const memory = this.indexes.get(version)
     if (memory) return { index: memory, cached: true }
-    const loaded = await this.readOrDownload(version, 'class-index.js', `${SOURCE_ROOT}/${version}/class-index.js`, content => { parseIndexScript(version, content) })
+    const loaded = await this.readOrDownload(version, 'class-index.js', `${MAPPING_SOURCE_ROOT}/${version}/class-index.js`, content => { parseIndexScript(version, content) })
     const index = parseIndexScript(version, loaded.content)
     this.indexes.set(version, index)
     return { index, cached: loaded.cached }
@@ -161,28 +177,12 @@ export class MappingService {
     const query = validateQuery(queryInput)
     const limit = Math.max(1, Math.min(50, Math.trunc(limitInput) || 30))
     const { index, cached } = await this.getIndex(version)
-    const normalizedQuery = normalizeClassName(query).toLowerCase()
-    const hasPackage = normalizedQuery.includes('/')
-    const ranked = index.classes.flatMap((entry) => {
-      let best = Number.POSITIVE_INFINITY
-      for (const name of Object.values(entry.names)) {
-        const normalized = normalizeClassName(name).toLowerCase()
-        const simple = normalized.slice(normalized.lastIndexOf('/') + 1)
-        const target = hasPackage ? normalized : simple
-        const position = target.indexOf(normalizedQuery)
-        if (position < 0) continue
-        const score = (position === 0 ? 0 : 10_000 + position) + target.length - normalizedQuery.length
-        best = Math.min(best, score)
-      }
-      return Number.isFinite(best) ? [{ entry, score: best }] : []
-    })
-    ranked.sort((left, right) => left.score - right.score)
     return {
       version,
       query,
-      source: `${SOURCE_ROOT}/${version}/index.html`,
+      source: `${MAPPING_SOURCE_ROOT}/${version}/index.html`,
       cached,
-      results: ranked.slice(0, limit).map(({ entry }) => entry)
+      results: rankMappingClasses(index, query).slice(0, limit)
     }
   }
 
@@ -197,10 +197,11 @@ export class MappingService {
     )
     if (!result) throw new Error(`Minecraft ${version} 中未找到类：${className}`)
     const pageName = `${result.pagePath}.html`
-    const sourceUrl = `${SOURCE_ROOT}/${version}/${pageName}`
+    const sourceUrl = `${MAPPING_SOURCE_ROOT}/${version}/${pageName}`
     const loaded = await this.readOrDownload(version, path.join('pages', pageName), sourceUrl, content => {
       if (!/<div class="A"><p>[\s\S]+?<\/p>/.test(content) || !/<\/main>/.test(content)) throw new Error(`Mappings ${version} 类详情格式无效`)
     })
-    return parseClassPage(result, loaded.content, sourceUrl, loaded.cached, memberQuery)
+    const { declaration, members } = parseClassPage(result, loaded.content)
+    return { ...result, sourceUrl, declaration, cached: loaded.cached, members: filterMappingMembers(members, memberQuery).slice(0, 250) }
   }
 }

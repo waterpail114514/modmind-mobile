@@ -18,7 +18,8 @@ prompts.identities=(await import('data:text/javascript;base64,'+Buffer.from(iden
 const files={}
 async function scan(folder,relative=''){for(const e of await fs.readdir(folder,{withFileTypes:true})){const name=relative?relative+'/'+e.name:e.name,p=path.join(folder,e.name);if(e.isDirectory())await scan(p,name);else if(e.isFile()){const b=await fs.readFile(p);if(b.includes(0)||b.length>262144)throw Error('Unexpected skill resource '+name);files[name]=b.toString('utf8')}}}
 await scan(path.join(repo,'resources/codex-skills'))
-const studios={};for(const kind of ['mod','modpack']){const manifest=JSON.parse(await fs.readFile(path.join(repo,'feature-plugins/studio-'+kind+'/manifest.json'),'utf8'));studios[kind]=manifest.studios?.[0]?.ai||manifest.contributions?.studios?.[0]?.ai;if(!studios[kind])throw Error('Desktop studio schema changed')}
+const studios={};for(const kind of ['mod','modpack','server-plugin']){const manifest=JSON.parse(await fs.readFile(path.join(repo,'feature-plugins/studio-'+kind+'/manifest.json'),'utf8'));studios[kind]=manifest.studios?.[0]?.ai||manifest.contributions?.studios?.[0]?.ai;if(!studios[kind])throw Error('Desktop studio schema changed')}
 const body={format:1,prompts,studios,files},hash=createHash('sha256').update(JSON.stringify(body)).digest('hex')
-await fs.mkdir(path.join(root,'dist/runtime'),{recursive:true});await fs.writeFile(path.join(root,'dist/runtime/desktop-ai.json'),JSON.stringify({...body,sha256:hash}))
+const runtime=process.argv[2] ? path.resolve(process.argv[2]) : path.join(root,'dist/runtime')
+await fs.mkdir(runtime,{recursive:true});await fs.writeFile(path.join(runtime,'desktop-ai.json'),JSON.stringify({...body,sha256:hash}))
 console.log(JSON.stringify({desktopAiHash:hash,skillFiles:Object.keys(files).length}))

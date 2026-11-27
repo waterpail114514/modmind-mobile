@@ -326,6 +326,13 @@ async function scanFiles(root: string): Promise<{ files: string[]; classNames: s
   return { files, classNames: classes, packages }
 }
 
+export function parseLoaderDescriptor(loader: JavaLoaderKind, raw: string) {
+  if (loader === 'fabric') return fabricDescriptor(raw)
+  if (loader === 'quilt') return quiltDescriptor(raw)
+  if (loader === 'forge' || loader === 'neoforge') return forgeDescriptor(raw, loader)
+  throw Error('未知的模组加载器')
+}
+
 /** Metadata-only path for file grouping: reuse descriptor parsers without unpacking or scanning classes. */
 export async function readModJarIdentities(filePath: string): Promise<ModConfigIdentity[]> {
   const entries = await archiveEntries(filePath)

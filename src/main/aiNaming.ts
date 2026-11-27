@@ -5,13 +5,22 @@ export async function requestAiName(input: {
   config: { baseUrl?: string; apiKey?: string; model?: string } | null
   model?: string
   runLocal?: () => Promise<string>
+  signal?: AbortSignal
+  maxTokens?: number
 }): Promise<string> {
   const { config } = input
   if (config?.baseUrl && config.apiKey && config.model) {
-    const response = await requestAiTextResponse({ baseUrl: config.baseUrl, apiKey: config.apiKey, model: input.model || config.model }, [{ role: 'user', content: input.prompt }], { signal: AbortSignal.timeout(20_000) })
-    if (!response.ok) throw new Error('AI naming request failed')
-    const body = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> }
-    const content = body.choices?.[0]?.message?.content
+    const timeout = AbortSignal.timeout(20_000)
+    const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
+    const response = await requestAiTextResponse({ baseUrl: config.baseUrl, apiKey: config.apiKey, model: input.model || config.model }, [{ role: 'user', content: input.prompt }], { signal, maxTokens: input.maxTokens })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error('AI naming request failed')
+    }
+    const body = await response.json() as { choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }> }
+    const choice = body.choices?.[0]
+    const content = choice?.message?.content
+    if (input.maxTokens && choice?.finish_reason && choice.finish_reason !== 'stop') throw new Error('AI naming response was incomplete')
     if (typeof content !== 'string' || !content.trim()) throw new Error('AI returned no name')
     return content
   }

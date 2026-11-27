@@ -1,0 +1,13 @@
+[
+  {"version":"1.0.0-preview.3","code":30,"notes":"正式签名支持原预览版覆盖升级，更新本机运行时并完善插件构建、扩展管理和发布预检。"},
+  {"version":"1.0.0-preview.19","code":29,"notes":"接入 Blockbench 建模、BeepBox 乐谱、Classic/Slim 皮肤编辑、作品发布预检和 CraftTweaker 语法检查。"},
+  {"version":"1.0.0-preview.3","code":28,"notes":"工作台和灵感台支持提示词交接，扩展项目操作、图片、Git 和建筑工具。"},
+  {"version":"1.0.0-preview.18","code":26,"notes":"统一更新目录接入独立手机端。"},
+  {"version":"1.0.0-preview.17","code":25,"notes":"应用内可检查、续传下载更新并交给系统安装。"},
+  {"version":"1.0.0-preview.16","code":24,"notes":"云空间新增容量、下载额度及续期报价。"},
+  {"version":"1.0.0-preview.12","code":20,"notes":"扩展 Minecraft 目标版本、整合包迁移、基岩及网易格式交付。"},
+  {"version":"1.0.0-preview.8","code":16,"notes":"扩展原版物品对照、贴图预览、资源语言和数据包校验。"},
+  {"version":"1.0.0-preview.7","code":15,"notes":"扩展整合包内模组构建与项目文件引用，构建记录可跨重启回读。"},
+  {"version":"1.0.0-preview.6","code":14,"notes":"系统文件选择器支持项目资源导入、重名保护与图片预览。"},
+  {"version":"1.0.0-preview.5","code":13,"notes":"增加任务状态与分段文件编辑。"}
+]

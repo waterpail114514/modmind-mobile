@@ -44,15 +44,17 @@ function buildClassFile(selfName: string, referencedNames: string[]): Buffer {
     entries.push(Buffer.from([7, nameIndex >> 8 & 0xff, nameIndex & 0xff]))
     return classIndex
   }
-  const selfClassIndex = classEntryFor(selfNameIndex)
   for (const refIndex of refIndexes) classEntryFor(refIndex)
+  const selfClassIndex = classEntryFor(selfNameIndex)
   const count = next // highest used index + 1 (slots are 1-indexed)
   const header = Buffer.alloc(10)
   header.writeUInt32BE(0xcafebabe, 0)
   header.writeUInt16BE(0, 4) // minor
   header.writeUInt16BE(61, 6) // major Java 17
   header.writeUInt16BE(count, 8)
-  return Buffer.concat([header, ...entries])
+  const body = Buffer.alloc(14)
+  body.writeUInt16BE(selfClassIndex, 2)
+  return Buffer.concat([header, ...entries, body])
 }
 
 describe('class reference scanner', () => {

@@ -15,6 +15,7 @@ import shutil
 import sys
 import tarfile
 import zipfile
+from runtime_page16 import apply_packages
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--elftools', default='D:/Codex/UserData/tools/android/python-libs')
@@ -31,7 +32,11 @@ new_prefix = '/data/data/' + args.app_id + '/files/u'
 if len(new_prefix) > len(old_prefix):
     raise RuntimeError('Runtime prefix must fit the original ELF string storage')
 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-source = state / ('runtime-source-' + digest[:16])
+lock_bytes = (root / 'runtime-lock.json').read_bytes()
+lock = json.loads(lock_bytes)
+if digest != lock['sourceArchiveSha256']:
+    raise RuntimeError('Base runtime archive digest mismatch')
+source = state / ('runtime-source-' + digest[:16] + '-' + hashlib.sha256(lock_bytes).hexdigest()[:10])
 source.mkdir(parents=True, exist_ok=True)
 links = {}
 with tarfile.open(archive, 'r:gz') as tar:
@@ -48,6 +53,8 @@ with tarfile.open(archive, 'r:gz') as tar:
                 file.parent.mkdir(parents=True, exist_ok=True)
                 with tar.extractfile(member) as inp, file.open('wb') as out:
                     shutil.copyfileobj(inp, out)
+
+apply_packages(source, links, state/'page16', lock)
 
 def normalize(name):
     parts = []
@@ -164,7 +171,7 @@ def patch_strings(original, name):
 native_root = root / 'android/app/src/main/jniLibs/arm64-v8a'
 native_root.mkdir(parents=True, exist_ok=True)
 for file in native_root.glob('*.so'):
-    if file.name not in ['libmm_runtime_paths.so', 'libmm_codex_exec.so']:
+    if file.name not in ['libmm_runtime_paths.so', 'libmm_codex_exec.so', 'libmm_esbuild.so']:
         file.unlink()
 for alias, name in native_names.items():
     original = (source / name).read_bytes()

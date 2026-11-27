@@ -85,7 +85,11 @@ try {
     await tap(button('导入模组 JAR')); await sleep(500); console.log('NATIVE_PICKER_OPEN')
     await shot('pack-picker')
   } else if (phase === 'export') {
-    await tap(button('导出整合包')); await sleep(1500)
+    await tap(button('导出整合包')); await button('生成整合包').waitFor()
+    const version = await page.getByLabel('导出版本',{exact:true}).inputValue()
+    await tap(button('生成整合包'))
+    const save = page.locator('.artifact-result').filter({hasText:`mobile_pack-${version}.mrpack`}).getByRole('button',{name:'导出',exact:true})
+    await save.scrollIntoViewIfNeeded(); await tap(save); await waitText('下载/ModMind')
     assert.ok((await page.locator('body').innerText()).includes('下载/ModMind')); pass('native UI exports real mrpack to Downloads/ModMind')
     await shot('pack-exported')
   } else if (phase === 'item') {

@@ -1,0 +1,21 @@
+.building-scenes .building-layer {
+  display: block;
+  width: min(100%, 384px);
+  height: auto;
+  aspect-ratio: 1;
+  margin-inline: auto;
+  border-radius: 10px;
+  background: #171b20;
+  image-rendering: pixelated;
+}
+.building-scenes .building-layer-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.building-scenes .building-layer[hidden] { display: none; }
+.building-scenes .building-layer-select > span { white-space: nowrap; }
+.building-scenes .building-modes > button { min-width: 0; }
+.building-scenes .building-output { display: flex; flex-wrap: wrap; }
+.building-scenes .section-toolbar { flex-wrap: wrap; }
+.building-scenes .file-row > * { min-width: 0; overflow-wrap: anywhere; }

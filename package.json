@@ -24,9 +24,9 @@
     "test:ffmpeg": "node --test scripts/verify-ffmpeg.test.mjs",
     "predist:win": "node scripts/verify-ffmpeg.mjs --repair",
     "predist:win:unsigned": "node scripts/verify-ffmpeg.mjs --repair",
-    "dist:win": "npm run build && electron-builder --win --config.forceCodeSigning=true && node scripts/verify-release.mjs && node scripts/prepare-update-artifacts.mjs",
-    "dist:win:unsigned": "set CSC_IDENTITY_AUTO_DISCOVERY=false&& npm run build && electron-builder --win && node scripts/verify-release.mjs --allow-unsigned && node scripts/prepare-update-artifacts.mjs",
-    "dist:linux": "npm run build && electron-builder --linux AppImage zip",
+    "dist:win": "npm run build && electron-builder --win --publish never --config.forceCodeSigning=true && node scripts/verify-release.mjs && node scripts/prepare-update-artifacts.mjs",
+    "dist:win:unsigned": "set CSC_IDENTITY_AUTO_DISCOVERY=false&& npm run build && electron-builder --win --publish never && node scripts/verify-release.mjs --allow-unsigned && node scripts/prepare-update-artifacts.mjs",
+    "dist:linux": "npm run build && electron-builder --linux AppImage zip --publish never",
     "dist:mac": "npm run dist:mac:release",
     "dist:mac:unsigned": "npm run build && node scripts/build-macos.mjs --allow-unsigned",
     "verify:release": "node scripts/verify-release.mjs",
@@ -57,6 +57,7 @@
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^4.0.0",
+    "@streamparser/json": "0.0.26",
     "@types/marked": "^6.0.0",
     "@xmcl/asm": "1.0.1",
     "7zip-bin": "^5.2.0",
@@ -73,7 +74,8 @@
     "sharp": "^0.35.5",
     "smol-toml": "^1.9.1",
     "undici": "7.30.0",
-    "yauzl": "^2.10.0"
+    "yauzl": "^2.10.0",
+    "yazl": "3.3.1"
   },
   "devDependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -86,6 +88,7 @@
     "@types/semver": "7.7.1",
     "@types/three": "^0.180.0",
     "@types/yauzl": "^2.10.3",
+    "@types/yazl": "3.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "@xmcl/core": "^2.15.1",
     "@xmcl/installer": "^6.1.2",

@@ -5,8 +5,8 @@ import {createRequire} from 'node:module'
 import {pathToFileURL} from 'node:url'
 const root=path.resolve(import.meta.dirname,'..'),require=createRequire(path.resolve(root,'../package.json')),folder=path.join(root,'test-results/activity')
 await fs.mkdir(folder,{recursive:true})
-await require('esbuild').build({stdin:{contents:"export {MobileAgentEvents} from './backend/agentEvents';export {MobileOutputBuffer} from './backend/outputBuffer';export {mobileTimeline,mergeMobileEvents} from './src/mobileTimeline'",resolveDir:root},outfile:path.join(folder,'logic.mjs'),bundle:true,platform:'node',format:'esm'})
-const {MobileAgentEvents,MobileOutputBuffer,mobileTimeline,mergeMobileEvents}=await import(pathToFileURL(path.join(folder,'logic.mjs')).href)
+await require('esbuild').build({stdin:{contents:"export {MobileAgentEvents} from './backend/agentEvents';export {MobileOutputBuffer} from './backend/outputBuffer';export {mobileTimeline} from './src/mobileTimeline';export {joinConversationWindows} from './shared/conversationWindow'",resolveDir:root},outfile:path.join(folder,'logic.mjs'),bundle:true,platform:'node',format:'esm'})
+const {MobileAgentEvents,MobileOutputBuffer,mobileTimeline,joinConversationWindows}=await import(pathToFileURL(path.join(folder,'logic.mjs')).href)
 const checked=[],pass=name=>{checked.push(name);console.log('PASS '+name)}
 const records=[],output=async(kind,content,extra={})=>{records.push({eventId:'event-'+records.length,sequence:records.length+1,turnId:'turn-1',time:new Date().toISOString(),kind:'output',payload:{kind,content,time:new Date().toISOString(),turnId:'turn-1',...extra}})}
 const mapper=new MobileAgentEvents(output,'turn-1')
@@ -17,7 +17,10 @@ const read={id:'t1',type:'mcp_tool_call',server:'modmind',tool:'modmind_mobile_q
 await item('item.started',read,{callId:'t1',operation:'read',status:'in_progress'})
 await item('item.completed',{...read,status:'completed',result:{content:[{type:'text',text:'{}'}]}},{callId:'t1',operation:'read',status:'completed'})
 await item('item.completed',{id:'m2',type:'agent_message',text:'最终正文。'});await mapper.complete()
-let timeline=mobileTimeline(mergeMobileEvents(records,records),false)
+const window={windowStart:1,windowEnd:records.length,events:records}
+const merged=joinConversationWindows(window,window,'newest').events
+assert.equal(merged.length,records.length)
+let timeline=mobileTimeline(merged,false)
 assert.equal(timeline.filter(v=>v.kind==='reasoning').length,1);assert.deepEqual(timeline.find(v=>v.kind==='reasoning').reasoning.summary,['先看项目'])
 assert.equal(timeline.filter(v=>v.activity).length,1);assert.equal(timeline.find(v=>v.activity).activity.status,'completed')
 assert.equal(timeline.filter(v=>v.kind==='answer').length,1);assert.ok(timeline.some(v=>v.kind==='response'&&v.content==='先读取文件。'))

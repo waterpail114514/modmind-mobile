@@ -340,7 +340,7 @@ export class McmodService {
     if (cached && cached.expiresAt > Date.now()) return cached.value
     const response = await this.client.request(`${MCMOD_SEARCH_ORIGIN}/s?${new URLSearchParams({ key: normalized, mold: '0' })}`, { signal })
     const value = parseMcmodSearchHtml(await response.text(), boundedLimit)
-    this.searchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, value })
+    this.searchCache.delete(cacheKey);this.searchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, value });while(this.searchCache.size>32)this.searchCache.delete(this.searchCache.keys().next().value!)
     return value
   }
 
@@ -365,7 +365,7 @@ export class McmodService {
     const cached = this.filesCache.get(id)
     if (cached && cached.expiresAt > Date.now()) return cached.value
     const page = await this.downloadPage(id, signal)
-    this.filesCache.set(id, { expiresAt: Date.now() + 5 * 60_000, value: page.files })
+    this.filesCache.delete(id);this.filesCache.set(id, { expiresAt: Date.now() + 5 * 60_000, value: page.files });while(this.filesCache.size>32)this.filesCache.delete(this.filesCache.keys().next().value!)
     return page.files
   }
 

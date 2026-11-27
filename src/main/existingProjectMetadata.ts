@@ -73,6 +73,8 @@ export function inferGradleLoader(contents: ExistingProjectTextFile[], descripto
   const properties = contents.find((entry) => /(?:^|\/)gradle\.properties$/i.test(entry.path))
   const values = properties ? parseGradleProperties(properties.content) : {}
   if (descriptor && /neoforge\.mods\.toml$/i.test(descriptor)) return { loader: 'neoforge', loaderVersion: cleanVersion(values.neoforge_version ?? values.neo_version) }
+  const quiltVersion = cleanVersion(values.quilt_loader_version ?? values.loader_version)
+  if (descriptor && /(?:^|\/)quilt\.mod\.json$/i.test(descriptor)) return { loader: 'quilt', loaderVersion: quiltVersion }
   const joined = contents.map((entry) => entry.content).join('\n')
   // AutoForge's 1.20.1 template uses ModDevGradle's legacyForge bridge. The
   // plugin lives under net.neoforged, but the produced project is Forge.
@@ -84,7 +86,7 @@ export function inferGradleLoader(contents: ExistingProjectTextFile[], descripto
   }
   if (descriptor && /(?:^|\/)mods\.toml$/i.test(descriptor)) return { loader: 'forge', loaderVersion: cleanVersion(values.forge_version) }
   if (/net\.minecraftforge|forgegradle|\bforge_version\b/i.test(joined)) return { loader: 'forge' }
-  if (/quilt\.mod\.json|org\.quiltmc/i.test(joined)) return { loader: 'quilt' }
+  if (/quilt\.mod\.json|org\.quiltmc/i.test(joined)) return { loader: 'quilt', loaderVersion: quiltVersion }
   if (/fabric\.mod\.json|fabric-loom|net\.fabricmc/i.test(joined)) return { loader: 'fabric' }
   return { loader: 'fabric' }
 }

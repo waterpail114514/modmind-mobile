@@ -19,7 +19,7 @@ export async function safeSoundPath(root: string, relative: string): Promise<str
   let cursor = target
   while (true) {
     const stat = await fs.lstat(cursor).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error })
-    if (stat?.isSymbolicLink()) throw new Error('声音路径不能包含符号链接')
+    if (stat?.isSymbolicLink() || stat?.isFile() && stat.nlink>1) throw new Error('声音路径不能包含链接')
     if (cursor === rootPath) break
     const parent = path.dirname(cursor)
     if (parent === cursor) break

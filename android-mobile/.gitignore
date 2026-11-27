@@ -12,3 +12,9 @@ android/gradlew.bat
 android/gradle/wrapper/gradle-wrapper.jar
 state/
 test-results/
+
+# Internal handoff archive and files rebuilt from MobileGit.java
+/requirements.zip
+/vendor/git/classes/
+/vendor/git/MobileGit.jar
+/vendor/git/helper.json

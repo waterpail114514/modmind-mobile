@@ -112,13 +112,14 @@ async function validateImportedContent(kind: ModpackContentKind, source: string,
   }
 }
 
-async function discoverContent(project: ProjectInfo, indexed: Set<string>): Promise<ModpackContentItem[]> {
+async function discoverContent(project: ProjectInfo, indexed: Set<string>, signal?: AbortSignal): Promise<ModpackContentItem[]> {
   const root = overridesRoot(project)
   const output: ModpackContentItem[] = []
   let files = 0
   const visit = async (directory: string, relative = ''): Promise<void> => {
     const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
+      signal?.throwIfAborted()
       if (entry.isSymbolicLink()) continue
       const child = relative ? `${relative}/${entry.name}` : entry.name
       const source = path.join(directory, entry.name)
@@ -147,7 +148,7 @@ async function discoverContent(project: ProjectInfo, indexed: Set<string>): Prom
   return output
 }
 
-export async function listModpackContent(project: ProjectInfo, refresh = false): Promise<ModpackContentInventory> {
+export async function listModpackContent(project: ProjectInfo, refresh = false, signal?: AbortSignal): Promise<ModpackContentInventory> {
   const key = cacheKey(project)
   const cached = inventoryCache.get(key)
   if (cached && !refresh) return rememberInventory(key, cached)
@@ -155,7 +156,7 @@ export async function listModpackContent(project: ProjectInfo, refresh = false):
   if (pending) return pending
   const request = (async (): Promise<ModpackContentInventory> => {
     const stored = await readStoredInventory(project)
-    const live = await discoverContent(project, new Set(stored.items.map((item) => item.path)))
+    const live = await discoverContent(project, new Set(stored.items.map((item) => item.path)), signal)
     return rememberInventory(key, { version: 1, items: [...stored.items, ...live].sort((left, right) => left.path.localeCompare(right.path)) })
   })()
   pendingInventoryLoads.set(key, request)

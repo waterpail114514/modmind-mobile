@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises'
 import { constants } from 'node:fs'
 import path from 'node:path'
-import sharp from 'sharp'
 import type { ItemEditorSaveInput, ItemEditorState, ManagedItem, ManagedItemKind } from '../../../../src/shared/itemEditor'
 import type { ProjectInfo } from '../../../../src/shared/types'
 import { compareMinecraftVersions } from '../../../../src/main/loaderCompatibility'
@@ -11,6 +10,12 @@ import { assertContentTarget, installContentTransaction } from '../../../../src/
 const metadataPath = '.modmind/item-editor.json'
 
 interface ItemDocument { revision: number; items: ManagedItem[] }
+interface ItemSaveOptions {
+  createOnly?: boolean
+  textureBytes?: Buffer
+  signal?: AbortSignal
+  verify?: (state: ItemEditorState) => Promise<void>
+}
 const activeMutations = new Set<string>()
 
 async function mutateProject<T>(project: ProjectInfo, action: () => Promise<T>): Promise<T> {
@@ -66,6 +71,7 @@ function validItem(value: unknown, legacy = false): value is ManagedItem {
 }
 
 async function readDocument(project: ProjectInfo): Promise<ItemDocument> {
+  await assertNoSymlinks(project, metadataPath)
   const source = await readOptional(target(project, metadataPath))
   if (!source) return { revision: 0, items: [] }
   const value = JSON.parse(source) as ItemDocument
@@ -190,6 +196,7 @@ async function assertManagedFiles(project: ProjectInfo, oldItems: ManagedItem[],
 
 async function textureList(project: ProjectInfo): Promise<string[]> {
   const relative = `${itemEditorPaths(project).assets}/textures/item`
+  await assertNoSymlinks(project, relative)
   const entries = await fs.readdir(target(project, relative), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return []
     throw error
@@ -205,8 +212,23 @@ export async function listManagedItems(project: ProjectInfo): Promise<ItemEditor
   return { supported: true, revision: document.revision, items: document.items, textures: await textureList(project) }
 }
 
-async function applyItems(project: ProjectInfo, document: ItemDocument, nextItems: ManagedItem[]): Promise<ItemEditorState> {
-  const writes = await assertManagedFiles(project, document.items, nextItems)
+async function applyItems(project: ProjectInfo, document: ItemDocument, nextItems: ManagedItem[], options?: ItemSaveOptions, item?: ManagedItem): Promise<ItemEditorState> {
+  const writes = new Map<string, string | Buffer>(await assertManagedFiles(project, document.items, nextItems))
+  if (options?.textureBytes && item) {
+    const prefix = `${project.namespace}:item/`
+    const name = item.texture.startsWith(prefix) ? item.texture.slice(prefix.length) : ''
+    if (!/^[a-z0-9_]{1,96}$/.test(name)) throw new Error('项目贴图引用无效')
+    const relative = `${itemEditorPaths(project).assets}/textures/item/${name}.png`
+    await assertNoSymlinks(project, relative)
+    const file = target(project, relative)
+    const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (stat) {
+      if (!stat.isFile() || stat.size !== options.textureBytes.length || !(await fs.readFile(file)).equals(options.textureBytes)) throw new Error(`${relative} 已存在不同内容`)
+    } else writes.set(relative, options.textureBytes)
+  }
   const next = { revision: document.revision + 1, items: nextItems }
   writes.set(metadataPath, `${JSON.stringify(next, null, 2)}\n`)
   const removals = document.items.filter(item => !nextItems.some(nextItem => nextItem.id === item.id)).map(item => modelPath(project, item.id))
@@ -217,16 +239,23 @@ async function applyItems(project: ProjectInfo, document: ItemDocument, nextItem
   try {
     const entries: Array<{ source: string | null; destination: string }> = []
     for (const [relative, content] of writes) {
+      options?.signal?.throwIfAborted()
       const source = path.join(staging, String(entries.length))
-      await fs.writeFile(source, content, 'utf8')
+      await fs.writeFile(source, content)
       entries.push({ source, destination: target(project, relative) })
     }
     entries.push(...removals.map(relative => ({ source: null, destination: target(project, relative) })))
-    return await installContentTransaction(project.path, entries, () => listManagedItems(project))
+    options?.signal?.throwIfAborted()
+    return await installContentTransaction(project.path, entries, async () => {
+      options?.signal?.throwIfAborted()
+      const state = await listManagedItems(project)
+      await options?.verify?.(state)
+      return state
+    })
   } finally { await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined) }
 }
 
-export async function saveManagedItem(project: ProjectInfo, input: ItemEditorSaveInput): Promise<ItemEditorState> {
+export async function saveManagedItem(project: ProjectInfo, input: ItemEditorSaveInput, options?: ItemSaveOptions): Promise<ItemEditorState> {
   return mutateProject(project, async () => {
     const reason = itemEditorSupportReason(project)
     if (reason) throw new Error(reason)
@@ -238,10 +267,11 @@ export async function saveManagedItem(project: ProjectInfo, input: ItemEditorSav
     if (input.revision !== document.revision) throw new Error('物品列表已更新，请刷新后重试')
     const item = { ...input.item, name: input.item.name.trim(), englishName: input.item.englishName.trim() }
     const index = document.items.findIndex(existing => existing.id === item.id)
+    if (options?.createOnly && index >= 0) throw new Error(`物品 ${project.namespace}:${item.id} 已存在`)
     const nextItems = [...document.items]
     if (index < 0) nextItems.push(item)
     else nextItems[index] = item
-    return applyItems(project, document, nextItems)
+    return applyItems(project, document, nextItems, options, item)
   })
 }
 
@@ -263,6 +293,7 @@ export async function importItemTexture(project: ProjectInfo, source: string): P
   if (!/^[a-z0-9_]+\.png$/.test(name)) throw new Error('贴图文件名只能包含小写字母、数字和下划线')
   const bytes = await fs.readFile(source)
   if (bytes.length > 4 * 1024 * 1024 || bytes.length < 8 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('请选择不超过 4 MB 的 PNG 图片')
+  const { default: sharp } = await import('sharp')
   const metadata = await sharp(bytes).metadata().catch(() => { throw new Error('PNG 图片无法读取') })
   if (metadata.format !== 'png' || !metadata.width || !metadata.height || metadata.width > 1024 || metadata.height > 1024) throw new Error('贴图尺寸不能超过 1024 × 1024')
   const relative = `${itemEditorPaths(project).assets}/textures/item/${name}`

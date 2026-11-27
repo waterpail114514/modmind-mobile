@@ -31,7 +31,7 @@ async function readDocumentBytes(file: string): Promise<Buffer> {
   } finally { await handle.close() }
 }
 
-async function docxText(bytes: Buffer): Promise<string> {
+export async function docxText(bytes: Buffer): Promise<string> {
   const xml = await new Promise<string>((resolve, reject) => {
     yauzl.fromBuffer(bytes, { lazyEntries: true }, (error, zip) => {
       if (error || !zip) { reject(new Error('无法打开 DOCX：文件损坏、已加密或并非 DOCX')); return }

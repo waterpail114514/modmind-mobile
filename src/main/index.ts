@@ -1017,7 +1017,6 @@ function providerSync(): ProviderSyncService {
         await fs.rename(temporary, target)
       } finally { await fs.rm(temporary, { force: true }).catch(() => undefined) }
     }),
-    listModels: c => fetchAvailableModels(c.inferenceBaseUrl, c.apiKey, '无法读取供应商模型列表'),
     readPreferences: readBeginnerAiPreferences,
     applyDefaults: async (selection, previous) => {
       const c = await readDeviceCredentials(); if (!c?.sync) throw new Error('账号已切换')

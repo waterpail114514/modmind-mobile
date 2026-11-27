@@ -42,6 +42,7 @@ export interface ModpackLock {
 }
 
 function lockPath(project: ProjectInfo): string { return path.join(project.path, MODPACK_LOCK_FILE) }
+const lockRevision = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
 
 function validHash(value: unknown): value is string { return typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value) }
 
@@ -144,10 +145,18 @@ export function createEmptyModpackLock(project: ProjectInfo): ModpackLock {
   return { version: 1, minecraftVersion: project.minecraftVersion, loader: project.loader as JavaLoaderKind, generatedAt: new Date().toISOString(), mods: [] }
 }
 
-async function readRawModpackLock(project: ProjectInfo): Promise<{ lock: ModpackLock; bytes: string | null }> {
+async function readRawModpackLock(project: ProjectInfo, signal?: AbortSignal): Promise<{ lock: ModpackLock; bytes: string | null }> {
   const fallback = createEmptyModpackLock(project)
   await assertContentTarget(project.path, lockPath(project))
-  const bytes = await fs.readFile(lockPath(project), 'utf8').catch((error) => {
+  const bytes = await (async () => {
+    if (!signal) return fs.readFile(lockPath(project), 'utf8')
+    const stat = await fs.lstat(lockPath(project))
+    const limit = 16 * 1024 * 1024
+    if (!stat.isFile() || stat.size > limit) throw new Error('来源锁必须是 16 MiB 以内的普通文件')
+    const content = await fs.readFile(lockPath(project), { signal })
+    if (content.length > limit) throw new Error('来源锁超过 16 MiB')
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content)
+  })().catch((error) => {
     const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code) : ''
     if (code === 'ENOENT') return null
     throw error
@@ -201,20 +210,21 @@ export const writeModpackLock = serializeProjectMutation(async function writeMod
   return next
 })
 
-export async function hashModpackFile(project: ProjectInfo, target: string): Promise<{ sha256: string; size: number }> {
+export async function hashModpackFile(project: ProjectInfo, target: string, signal?: AbortSignal): Promise<{ sha256: string; size: number }> {
   await assertContentTarget(project.path, target)
   const hash = createHash('sha256')
   let size = 0
-  for await (const chunk of createReadStream(target)) { hash.update(chunk); size += chunk.length }
+  for await (const chunk of createReadStream(target, { signal })) { hash.update(chunk); size += chunk.length }
   return { sha256: hash.digest('hex'), size }
 }
 
 /** Repair metadata only when every retained identity matches bytes already on disk. */
-export async function manageModpackLock(project: ProjectInfo, input: Record<string, unknown>): Promise<ModpackLockResult> {
+export async function manageModpackLock(project: ProjectInfo, input: Record<string, unknown>, options?: { revision?: string; signal: AbortSignal }): Promise<ModpackLockResult> {
   if (project.kind !== 'modpack') throw new Error('只有整合包项目支持模组锁管理')
   if (!input || typeof input !== 'object' || !['inspect', 'repair'].includes(String(input.operation)) || Object.keys(input).some((key) => key !== 'operation')) throw new Error('模组锁操作仅支持 inspect 或 repair，不接受外部路径')
   return withProjectMutation(project.path, async () => {
-    const { lock, bytes } = await readRawModpackLock(project)
+    options?.signal.throwIfAborted()
+    const { lock, bytes } = await readRawModpackLock(project, options?.signal)
     const manifest = await readModpackManifest(project)
     const modsRoot = modpackModsRoot(project, manifest)
     await assertContentTarget(project.path, path.join(modsRoot, '.lock-inspection'))
@@ -227,9 +237,14 @@ export async function manageModpackLock(project: ProjectInfo, input: Record<stri
       const physical = entries.filter((entry) => entry.name.toLowerCase() === records[0].fileName.toLowerCase())
       const fileName = physical[0]?.name ?? records[0].fileName
       if (physical.length > 1) { errors.push({ fileName, message: '存在多个仅大小写不同的实体文件，请先明确保留哪一个文件' }); continue }
+      if (!physical[0]?.isFile()) { errors.push({ fileName, message: physical.length?'磁盘路径不是普通文件':'磁盘上找不到此 JAR' }); continue }
       let actual: { sha256: string; size: number }
-      try { actual = await hashModpackFile(project, path.join(modsRoot, fileName)) }
-      catch (error) { errors.push({ fileName, message: `无法核验文件：${error instanceof Error ? error.message : String(error)}` }); continue }
+      try { actual = await hashModpackFile(project, path.join(modsRoot, fileName), options?.signal) }
+      catch (error) {
+        options?.signal.throwIfAborted()
+        errors.push({ fileName, message: `无法核验文件：${error instanceof Error ? error.message : String(error)}` })
+        continue
+      }
       const matching = records.filter((mod) => mod.sha256 === actual.sha256 && mod.size === actual.size)
       if (!matching.length) errors.push({ fileName, message: '磁盘文件与所有锁记录的哈希或大小均不一致，请重新安装所需版本', actualSha256: actual.sha256 })
       else selected.push(...matching.map((mod) => ({ ...mod, fileName })))
@@ -238,14 +253,42 @@ export async function manageModpackLock(project: ProjectInfo, input: Record<stri
     try { mods = mergeLockedMods(selected) } catch (error) { errors.push({ fileName: '', message: error instanceof Error ? error.message : String(error) }) }
     const duplicateFiles = [...groups.values()].filter((records) => records.length > 1).map((records) => records[0].fileName)
     const result: ModpackLockResult = { success: !errors.length && !duplicateFiles.length, canRepair: !errors.length, repaired: false, records: lock.mods.length, files: groups.size, duplicateFiles, errors }
+    if (options) {
+      options.signal.throwIfAborted()
+      result.revision = bytes === null ? null : lockRevision(JSON.stringify([bytes, mods, errors]))
+      if (duplicateFiles.length && !errors.length) result.recordsAfterRepair = mods.length
+      if (options.revision !== undefined && options.revision !== result.revision) throw new Error('来源锁或关联文件已变化，请重新核验')
+    }
     if (input.operation !== 'repair' || errors.length || !duplicateFiles.length) return result
     const backupPath = await backupModpackLock(project, bytes!)
     // Refuse an external editor's change after inspection rather than overwriting it.
     if (await fs.readFile(lockPath(project), 'utf8') !== bytes) throw new Error('模组锁在核验后发生变化，请重新检查')
-    await writeModpackLock(project, { ...lock, mods })
-    return { ...result, success: true, repaired: true, records: mods.length, backupPath }
+    options?.signal.throwIfAborted()
+    const repaired = await writeModpackLock(project, { ...lock, mods })
+    return { ...result, success: true, repaired: true, records: mods.length, backupPath,
+      ...(options ? { lockRevision: lockRevision(`${JSON.stringify(repaired, null, 2)}\n`), backupRevision: lockRevision(bytes!) } : {}) }
   })
 }
+
+export const restoreModpackLockBackup = serializeProjectMutation(async function restoreModpackLockBackup(
+  project: ProjectInfo, receipt: { backupId: string; before: string; after: string }, signal: AbortSignal
+): Promise<void> {
+  signal.throwIfAborted()
+  if (project.kind !== 'modpack' || !/^\d{13}-[a-f0-9-]{36}\.json$/.test(receipt.backupId)) throw new Error('无效的来源锁备份')
+  const backup = path.join(project.path, project.toolDataDirectory ?? '.modmind', 'lock-backups', receipt.backupId)
+  const target = lockPath(project)
+  await assertContentTarget(project.path, backup)
+  await assertContentTarget(project.path, target)
+  const oldBytes = await fs.readFile(backup)
+  if (lockRevision(oldBytes) !== receipt.before) throw new Error('来源锁备份已变化，无法撤销')
+  const pending = `${target}.pending-${randomUUID()}`
+  try {
+    await fs.writeFile(pending, oldBytes, { flag: 'wx' })
+    if (lockRevision(await fs.readFile(target)) !== receipt.after) throw new Error('修复后的来源锁已变化，请先检查当前文件')
+    signal.throwIfAborted()
+    await fs.rename(pending, target)
+  } finally { await fs.rm(pending, { force: true }).catch(() => undefined) }
+})
 
 export function lockedModFromFile(file: ModFile, result: { sha256: string; size: number }, fileName: string): LockedMod {
   return { provider: file.provider, projectId: file.projectId, versionId: file.versionId, versionName: file.versionName, fileName, sha256: result.sha256, size: result.size, side: file.side, sources: file.sources.map((source) => source.url), installedAt: new Date().toISOString(), ...(file.dependencies?.length ? { dependencies: file.dependencies } : {}), ...(file.publishedAt ? { publishedAt: file.publishedAt } : {}) }

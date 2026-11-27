@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import sharp from 'sharp'
 import { projectModelReference, type ProjectModelPreview } from '../shared/projectModels'
+import { inheritJavaModel, javaModelTextureReference } from './javaModelPreview'
 
 const record = (value: unknown): Record<string, any> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {}
 const inside = (root: string, file: string): boolean => { const relative = path.relative(root, file); return !!relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) }
@@ -74,22 +75,12 @@ export async function readProjectModel(projectRoot: string, reference: string): 
     const [ns, name] = value.includes(':') ? value.split(':') : [namespace, value]
     return path.resolve(assetsRoot, ns, kind, `${name}.${kind === 'models' ? 'json' : 'png'}`)
   }
-  const parents = new Set<string>()
-  const inherit = async (item: Record<string, any>): Promise<Record<string, any>> => {
-    if (!item.parent) return item
-    if (typeof item.parent !== 'string' || parents.has(item.parent) || parents.size >= 16) throw new Error('模型父级循环或层级过深')
-    parents.add(item.parent)
-    const parent = await inherit(record(JSON.parse((await read(resourcePath(item.parent, 'models'))).toString('utf8'))))
-    return { ...parent, ...item, elements: item.elements ?? parent.elements, textures: { ...record(parent.textures), ...record(item.textures) } }
-  }
-  const resolved = await inherit(model)
+  const resolved = await inheritJavaModel(model, async parent => record(JSON.parse((await read(resourcePath(parent, 'models'))).toString('utf8'))))
   if (!Array.isArray(resolved.elements) || !resolved.elements.length || resolved.elements.length > 4096) throw new Error('没有可直接预览的 Java 几何体；请引用保存的 .bbmodel 源模型')
   const definitions = record(resolved.textures), textures: Record<string, string> = Object.create(null)
   if (Object.keys(definitions).length > 64) throw new Error('贴图数量超过预览限制')
   for (const key of Object.keys(definitions)) {
-    let value = definitions[key]; const seen = new Set<string>()
-    while (typeof value === 'string' && value.startsWith('#') && !seen.has(value)) { seen.add(value); value = definitions[value.slice(1)] }
-    try { textures[`#${key}`] = await texture(await read(resourcePath(String(value), 'textures'))) }
+    try { textures[`#${key}`] = await texture(await read(resourcePath(javaModelTextureReference(definitions[key], definitions), 'textures'))) }
     catch { result.warnings.push(`贴图 ${key} 无法读取，使用素色显示`) }
   }
   result.minecraft = { elements: resolved.elements, display: record(resolved.display), textures }

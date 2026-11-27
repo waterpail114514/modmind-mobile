@@ -16,7 +16,7 @@ export class SoundVanilla {
   private index: Index | null = null
   private checkedLocal = false
   private metadata: Metadata | null = null
-  constructor(readonly version: string, readonly cache: string, readonly roots: string[]) {
+  constructor(readonly version: string, readonly cache: string, readonly roots: string[], readonly scoped = false) {
     if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(version)) throw new Error('Minecraft 版本无效')
   }
   refreshLocal(): void { this.checkedLocal = false; this.index = null }
@@ -75,6 +75,13 @@ export class SoundVanilla {
     return this.index
   }
   async catalog(): Promise<{ definitions: Record<string, SoundDefinition>; language: Record<string, string> } | null> {
+    if(this.scoped && await this.info('minecraft/sounds.json')){
+      const bytes=await this.bytes('minecraft/sounds.json',false).catch(()=>null)
+      if(bytes){
+        const language=await this.bytes('minecraft/lang/zh_cn.json',false).then(value=>JSON.parse(value.toString())).catch(()=>({}))
+        return {definitions:JSON.parse(bytes.toString()),language}
+      }
+    }
     const bundled = bundledSoundCatalog(this.version)
     if (bundled) return bundled
     const saved = await soundJson<{ definitions: Record<string, SoundDefinition>; language: Record<string, string> }>(this.file('sounds.json')).catch(() => null)
@@ -109,9 +116,10 @@ export class SoundVanilla {
     if (!entry || !/^[a-f0-9]{40}$/.test(entry.hash)) {
       throw new Error(index ? '此原版声音不在当前版本资源索引中' : '原版资源索引不存在，请先准备 Minecraft 实例或获取资源索引')
     }
-    if (!Number.isFinite(entry.size) || entry.size < 1 || entry.size > AUDIO_LIMIT) throw new Error('单个声音资源超过 64 MiB 限制')
+    const limit=this.scoped?3*1024*1024:AUDIO_LIMIT
+    if (!Number.isFinite(entry.size) || entry.size < 1 || entry.size > limit) throw new Error('单个声音资源超过容量限制')
     for (const root of this.roots) {
-      const bytes = await readSoundBytes(root, 'assets/objects/' + entry.hash.slice(0, 2) + '/' + entry.hash).catch(() => null)
+      const bytes = await readSoundBytes(root, 'assets/objects/' + entry.hash.slice(0, 2) + '/' + entry.hash,limit).catch(() => null)
       if (bytes && sha1(bytes) === entry.hash) return bytes
     }
     const target = path.join(this.cache, 'audio', entry.hash)

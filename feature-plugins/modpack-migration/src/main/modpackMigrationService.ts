@@ -8,7 +8,6 @@ import type {
   ModpackContentKind,
   ModpackMigrationAssessment,
   ModpackMigrationCandidate,
-  ModpackMigrationContentAssessment,
   ModpackMigrationCreateInput,
   ModpackMigrationCreateResult,
   ModpackMigrationManualFile,
@@ -28,6 +27,7 @@ import type { AutomaticModPlatform, ModCandidate, ModFile, ModProviderRegistry }
 import { projectTemplateFiles } from "../../../../src/main/projectTemplates"
 import { CURRENT_PROJECT_VERSION } from "../../../../src/main/projectVersion"
 import { assertSeparateMigrationTrees } from "../../../../src/main/migrationPathSafety"
+import { assessModpackMigrationContent } from "../../../../src/shared/modpackMigrationPolicy"
 
 const DESCRIPTOR_PATHS = new Set([
   'main/resources/fabric.mod.json',
@@ -414,23 +414,6 @@ async function mapLimit<T, R>(values: T[], limit: number, action: (value: T) => 
   return output
 }
 
-function contentAssessment(kind: ModpackContentKind, items: ModpackContentItem[], downgrade: boolean): ModpackMigrationContentAssessment {
-  const sensitive = new Set<ModpackContentKind>(['config', 'scripts', 'datapacks', 'quests', 'resourcepacks', 'ui', 'worlds', 'server'])
-  const blocked = kind === 'worlds' && downgrade
-  return {
-    kind,
-    count: items.length,
-    paths: items.map((item) => item.path).slice(0, 8),
-    status: blocked ? 'blocked' : sensitive.has(kind) ? 'review' : 'compatible',
-    reason: blocked
-      ? '世界降级不可逆，默认不复制；只能在副本上人工验证'
-      : sensitive.has(kind)
-        ? '会复制到目标包，但格式、注册 ID 和配置键仍需启动后验证'
-        : '可作为普通覆盖内容复制，仍会保留在迁移报告中',
-    copyByDefault: !blocked
-  }
-}
-
 export async function assessModpackMigration(
   registry: ModProviderRegistry,
   project: ProjectInfo,
@@ -470,7 +453,7 @@ export async function assessModpackMigration(
   const grouped = new Map<ModpackContentKind, ModpackContentItem[]>()
   onProgress?.({ phase: 'content', completed: 0, total: inventory.items.length, message: '正在汇总配置、脚本、资源和世界内容' })
   for (const item of inventory.items) grouped.set(item.kind, [...(grouped.get(item.kind) ?? []), item])
-  const content = [...grouped.entries()].map(([kind, items]) => contentAssessment(kind, items, direction === 'downgrade'))
+  const content = [...grouped.entries()].map(([kind, items]) => assessModpackMigrationContent(kind, items, direction === 'downgrade'))
   const summary = { compatible: 0, replacement: 0, 'source-port': manifest.modules.length, missing: 0, unknown: 0 } satisfies Record<ModpackMigrationStatus, number>
   for (const mod of mods) summary[mod.status] += 1
   const warnings = [

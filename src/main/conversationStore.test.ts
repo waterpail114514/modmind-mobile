@@ -243,6 +243,7 @@ describe('ConversationStore', () => {
     await store.setGeneratedTitle(project, 'ws-first', 'AI 归纳的短标题')
     await store.rename(project, 'ws-first', '我的自定义标题')
     await store.setGeneratedTitle(project, 'ws-first', '迟到的 AI 标题')
+    await store.setGeneratedTitle(project, 'ws-first', '强制重试的 AI 标题', { generation: 0, title: '我的自定义标题', replaceGenerated: true })
     await store.saveView(project, 'ws-first', 0, { timeline: [] }, '旧的用户首问')
     const reopened = new ConversationStore(new WorkbenchDataStore(userData)); stores.push(reopened)
     expect((await reopened.read(project, 'ws-first'))).toMatchObject({ title: '我的自定义标题', titleSource: 'manual', pinned: true })

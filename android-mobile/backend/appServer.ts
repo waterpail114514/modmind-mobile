@@ -8,9 +8,10 @@ import type {AiOutputEvent} from '../../src/shared/types'
 import type {AiActivity} from '../../src/shared/aiActivity'
 import {waitForAgentTools,agentProbeResultReady} from '../../src/main/agentToolReadiness'
 import {mobileActivityLabel,mobileActivityKind,mobileAsyncReceipt} from '../shared/activity'
+import {turnPlanStatuses,type PublishTurnPlan,type TurnPlanItem} from '../shared/turnPlan'
 
 type RecordValue=Record<string,any>
-export interface MobileAppServerOptions {executable:string;env:Record<string,string>;cwd:string;config:RecordValue;model:string;sessionId?:string;prompt:string;signal:AbortSignal;output(kind:AiOutputEvent['kind'],content:string,extra?:RecordValue):Promise<unknown>;onSession(id:string):Promise<unknown>}
+export interface MobileAppServerOptions {executable:string;env:Record<string,string>;cwd:string;config:RecordValue;model:string;sessionId?:string;prompt:string;signal:AbortSignal;output(kind:AiOutputEvent['kind'],content:string,extra?:RecordValue):Promise<unknown>;onPlan:PublishTurnPlan;onSession(id:string):Promise<unknown>;imagePaths?:string[]}
 const configArgs=(value:RecordValue,prefix=''):string[]=>Object.entries(value).flatMap(([key,v])=>{const field=prefix?prefix+'.'+key:key;return v&&typeof v==='object'&&!Array.isArray(v)?configArgs(v,field):v===undefined||v===null?[]:['-c',field+'='+JSON.stringify(v)]})
 const texts=(input:unknown)=>{let left=65536;return (Array.isArray(input)?input:[]).filter((v):v is string=>typeof v==='string').map(v=>{const result=v.slice(0,left);left-=result.length;return result}).filter(Boolean)}
 export function toolMetadata(item:RecordValue):RecordValue|undefined{
@@ -31,7 +32,7 @@ export function toolMetadata(item:RecordValue):RecordValue|undefined{
 export async function runMobileAppServer(options:MobileAppServerOptions){
   const child=spawn(options.executable,[...configArgs(options.config),'app-server','--listen','stdio://'],{cwd:options.cwd,env:options.env,detached:process.platform!=='win32',windowsHide:true,stdio:['pipe','pipe','pipe']})
   const pending=new Map<number,{method:string;resolve(v:any):void;reject(e:Error):void;timer:ReturnType<typeof setTimeout>}>(),delayed:RecordValue[]=[]
-  let sequence=0,threadId=options.sessionId||'',turnId='',submitted=false,closed=false,buffer='',stderr='',tail=Promise.resolve(),queuedBytes=0,planStartedAt=''
+  let sequence=0,threadId=options.sessionId||'',turnId='',submitted=false,closed=false,buffer='',stderr='',tail=Promise.resolve(),queuedBytes=0
   const presentations=new Map<string,{tool?:string;operation:string;path?:string;metadata?:RecordValue}>()
   let finish!:(v:void)=>void,fail!:(e:Error)=>void
   const done=new Promise<void>((resolve,reject)=>{finish=resolve;fail=reject});void done.catch(()=>{})
@@ -54,6 +55,7 @@ export async function runMobileAppServer(options:MobileAppServerOptions){
     if(method==='item/started'||method==='item/completed'){
       const item=p.item;if(!item||typeof item.id!=='string')return
       const args=item.arguments||{},completed=method==='item/completed'
+      if(item.type==='mcpToolCall'&&item.tool==='modmind_mobile_plan'&&item.status!=='failed')return
       if(presentations.size>=512&&!presentations.has(item.id))presentations.delete(presentations.keys().next().value!)
       presentations.set(item.id,{tool:item.tool,operation:typeof args.operation==='string'?args.operation:'',...(typeof args.path==='string'?{path:args.path.slice(0,512)}:{}),metadata:toolMetadata(item)})
       activities.item(item,completed);await Promise.all(activityWrites.splice(0))
@@ -69,9 +71,11 @@ export async function runMobileAppServer(options:MobileAppServerOptions){
       const summary=method==='item/reasoning/summaryTextDelta',index=summary?p.summaryIndex:p.contentIndex
       if(Number.isSafeInteger(index)&&index>=0&&index<256)await out('reasoning',p.delta,p.itemId,{reasoning:{phase:'delta',channel:summary?'summary':'text',index}})
     }else if(method==='turn/plan/updated'&&Array.isArray(p.plan)){
-      const plan=p.plan.slice(0,50),count=plan.filter((step:RecordValue)=>step.status==='completed').length
-      const complete=plan.length>0&&count===plan.length;planStartedAt||=new Date().toISOString()
-      await out('tool','更新任务清单','plan',{activity:{kind:'tool',title:'更新任务清单',status:complete?'completed':'running',startedAt:planStartedAt,...(complete?{completedAt:new Date().toISOString()}:{}),progress:{current:count,total:plan.length},detail:count+' / '+plan.length+' 项已完成',output:plan.map((step:RecordValue)=>(step.status==='completed'?'✓ ':'○ ')+String(step.step||'').slice(0,500)).join('\n')}})
+      await options.onPlan(p.plan.slice(0,50).flatMap((step:RecordValue,index:number):TurnPlanItem[]=>{
+        if(typeof step?.step!=='string'||!step.step.trim())return []
+        const status=turnPlanStatuses.find(status=>status===step.status)??'pending'
+        return [{id:String(index),title:step.step.trim().slice(0,240),status}]
+      }))
     }else if(method==='thread/tokenUsage/updated'&&p.tokenUsage){
       const usage=p.tokenUsage,last=usage.last||{};await out('usage','',undefined,{usage:{model:options.model,backend:'codex',inputTokens:last.inputTokens,cachedInputTokens:last.cachedInputTokens,outputTokens:last.outputTokens,contextWindow:usage.modelContextWindow,contextTokens:last.inputTokens}})
     }else if(method==='thread/compacted')await out('tool','上下文已自动压缩','compaction:'+Date.now())
@@ -114,7 +118,7 @@ export async function runMobileAppServer(options:MobileAppServerOptions){
     await waitForAgentTools({signal:options.signal,timeoutMs:20000,requiredTools:['modmind_mobile_query','modmind_mobile_studio'],list:cursor=>request('mcpServerStatus/list',{threadId,limit:100,...(cursor?{cursor}:{})})})
     const probe=await request('mcpServer/tool/call',{threadId,server:'modmind',tool:'modmind_mcp_probe',arguments:{}})
     if(!agentProbeResultReady(probe))throw Error('项目工具探针未通过，本轮未发起模型请求')
-    submitted=true;await request('turn/start',{threadId,input:[{type:'text',text:options.prompt,text_elements:[]}],model:options.model});await done;await tail
+    submitted=true;await request('turn/start',{threadId,input:[{type:'text',text:options.prompt,text_elements:[]},...(options.imagePaths??[]).map(path=>({type:'localImage',path}))],model:options.model});await done;await tail
   }catch(error){throw Object.assign(error instanceof Error?error:Error(String(error)),{beforeModel:!submitted})}
   finally{options.signal.removeEventListener('abort',abort);for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('本地 AI 通道已结束'))}pending.clear();try{child.stdin.end()}catch{}if(!closed){const timer=setTimeout(stop,1000);timer.unref()}}
 }

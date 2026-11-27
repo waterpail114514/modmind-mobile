@@ -2,6 +2,7 @@ export type DataPackKind = 'recipe-shaped' | 'recipe-shapeless' | 'item-tag' | '
 export interface DataPackInfo { root: string; name: string; source: 'mod' | 'pack'; files: number; archived?: boolean }
 export interface DataPackEntry { path: string; kind: DataPackKind; id: string }
 export interface DataPackDocument extends DataPackEntry { content: string; baseline: string; validation: DataPackValidation }
+export interface DataPackHistoryEntry { id: string; path: string; at: number; baseline: string | null; operation: 'edit' | 'delete' }
 export interface DataPackValidation { valid: boolean; errors: string[]; warnings: string[] }
 export interface DataPackItem { id: string; name: string; icon?: string }
 export interface DataPackForm { kind: DataPackKind; slots: string[]; result: string; count: number; values: string; replace: boolean; rolls: number }
@@ -30,7 +31,7 @@ export function dataPackKind(file: string, value?: unknown): DataPackKind {
   return 'json'
 }
 export function dataPackPath(version: string, namespace: string, id: string, kind: DataPackKind): string {
-  if (!/^[a-z0-9_.-]+$/.test(namespace) || !/^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*$/.test(id) || id.split('/').some(p => p === '.' || p === '..')) throw new Error('资源 ID 无效，请使用小写命名空间和资源路径')
+  if (!/^[a-z0-9_.-]+$/.test(namespace) || !/^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*$/.test(id) || [namespace, ...id.split('/')].some(p => p === '.' || p === '..')) throw new Error('资源 ID 无效，请使用小写命名空间和资源路径')
   const modern = dataPackVersion(version, '1.21')
   const dirs: Record<DataPackKind, string> = { 'recipe-shaped': modern ? 'recipe' : 'recipes', 'recipe-shapeless': modern ? 'recipe' : 'recipes', 'item-tag': modern ? 'tags/item' : 'tags/items', 'block-tag': modern ? 'tags/block' : 'tags/blocks', 'loot-block': modern ? 'loot_table/blocks' : 'loot_tables/blocks', advancement: modern ? 'advancement' : 'advancements', predicate: modern ? 'predicate' : 'predicates', function: modern ? 'function' : 'functions', json: '' }
   return `data/${namespace}/${dirs[kind] ? dirs[kind] + '/' : ''}${id}.${kind === 'function' ? 'mcfunction' : 'json'}`
@@ -109,7 +110,8 @@ export function newDataPackContent(version: string, kind: DataPackKind): string 
     'recipe-shapeless': { type: 'minecraft:crafting_shapeless', ingredients: [ingredient], result },
     'item-tag': { replace: false, values: ['minecraft:stone'] }, 'block-tag': { replace: false, values: ['minecraft:stone'] },
     'loot-block': { type: 'minecraft:block', pools: [{ rolls: 1, entries: [{ type: 'minecraft:item', name: 'minecraft:stone' }], conditions: [{ condition: 'minecraft:survives_explosion' }] }] },
-    advancement: { criteria: { obtain: { trigger: 'minecraft:inventory_changed', conditions: { items: [{ items: ['minecraft:stone'] }] } } } }, predicate: { condition: 'minecraft:random_chance', chance: 0.5 }, function: '', json: {}
+    advancement: { criteria: { obtain: { trigger: 'minecraft:inventory_changed', conditions: { items: [{ items: ['minecraft:stone'] }] } } }, requirements: [['obtain']] },
+    predicate: { condition: 'minecraft:random_chance', chance: 0.5 }, function: '', json: {}
   }
   return kind === 'function' ? '# 在这里编写 Minecraft 命令\n' : JSON.stringify(templates[kind], null, 2) + '\n'
 }

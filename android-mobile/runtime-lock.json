@@ -4,7 +4,7 @@
   "sourceArchiveSha256": "4569e8b55c4b98e0b2c889e3d2a5ea755d485060059247500dd20406429f1eeb",
   "node": "24.22.2",
   "java": "21.0.13",
-  "bash": "5.2.37",
+  "bash": "5.3.20",
   "pathAdapterCompiler": "Termux clang 21.1.8-3",
   "codex": "0.154.0",
   "codexDescriptor": "../src/main/codexRuntimeDescriptors.json",
@@ -13,5 +13,55 @@
     "https://github.com/termux/termux-packages/tree/master/packages/openjdk-21",
     "https://github.com/termux/termux-packages/tree/master/packages/bash",
     "https://github.com/openai/codex"
-  ]
+  ],
+  "page16Packages": [
+    {
+      "name": "bash",
+      "version": "5.3.20",
+      "path": "pool/main/b/bash/bash_5.3.20_aarch64.deb",
+      "sha256": "26b5b3ab5b0ac0e3b372ac1e7ddd89270519c1eb25b88fe4175485c2de8086b2"
+    },
+    {
+      "name": "libandroid-spawn",
+      "version": "0.3",
+      "path": "pool/main/liba/libandroid-spawn/libandroid-spawn_0.3_aarch64.deb",
+      "sha256": "7988fa788ef48ab5da9660443905a2e4099ac36221739d72f5c39acc644b4d1c"
+    },
+    {
+      "name": "libandroid-support",
+      "version": "29-1",
+      "path": "pool/main/liba/libandroid-support/libandroid-support_29-1_aarch64.deb",
+      "sha256": "f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517"
+    },
+    {
+      "name": "libiconv",
+      "version": "1.19.1",
+      "path": "pool/main/libi/libiconv/libiconv_1.19.1_aarch64.deb",
+      "sha256": "a1c6323eff4f660e16ae6f5832356444b3269c19a4f61146355a49e7c4be5ed1"
+    },
+    {
+      "name": "ncurses",
+      "version": "6.6.20260307+really6.5.20250830",
+      "path": "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830_aarch64.deb",
+      "sha256": "f44bbfdc3d42ec0217bffa978309390e59cea5a48a9a83226d4a496c42ad0b99"
+    },
+    {
+      "name": "readline",
+      "version": "8.3.6",
+      "path": "pool/main/r/readline/readline_8.3.6_aarch64.deb",
+      "sha256": "616cc73009bc0223f61caed8dd09455714455aa5ea5e180126e2f69c4c775136"
+    },
+    {
+      "name": "zlib",
+      "version": "1.4",
+      "path": "pool/main/z/zlib/zlib_1.4_aarch64.deb",
+      "sha256": "e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e"
+    }
+  ],
+  "spawnSource": {
+    "commit": "0043f4fcf45b8994a6583a7717fc5f73d779beba",
+    "cpp": "5267405b1b14fcbe885bd815d9bd5dde94144dc90b319d6f4be17e47f43bcad3",
+    "header": "c57ca4c79d00bfb590d0e69eb5a6863bf49c56f3ac6cf8ece5c10fe510a2c1b7",
+    "ndk": "27.3.13750724"
+  }
 }

@@ -91,14 +91,15 @@ export interface CurseForgePackInstallOptions {
   onProgress?: (event: { path: string; fileIndex: number; fileCount: number; phase: 'checking' | 'downloading' | 'completed'; sourceLabel?: string; attempt?: number; attemptsPerSource?: number }) => void
 }
 
-export async function reconcileCurseForgePack(root: string, contentRoot: string): Promise<CurseForgePackState | null> {
+export async function reconcileCurseForgePack(root: string, contentRoot: string, modsRoot=path.join(contentRoot,'mods')): Promise<CurseForgePackState | null> {
   if (installing.has(path.resolve(root).toLowerCase())) throw new Error('整合包依赖正在安装，请等待或取消当前操作')
   const state = await readCurseForgePackState(root)
   if (!state) return null
   const candidates = new Map<string, string>()
   for (const directory of ['mods', 'resourcepacks', 'shaderpacks']) {
-    for (const item of await fs.readdir(path.join(contentRoot, directory), { withFileTypes: true }).catch(() => [])) {
-      if (item.isFile() && /\.(jar|zip)$/i.test(item.name) && (await fs.stat(path.join(contentRoot, directory, item.name))).size <= MAX_FILE_BYTES) candidates.set(`${directory}:${await fileSha1(path.join(contentRoot, directory, item.name))}`, `${directory}/${item.name}`)
+    const folder=directory==='mods'?modsRoot:path.join(contentRoot,directory)
+    for (const item of await fs.readdir(folder, { withFileTypes: true }).catch(() => [])) {
+      if (item.isFile() && /\.(jar|zip)$/i.test(item.name) && (await fs.stat(path.join(folder, item.name))).size <= MAX_FILE_BYTES) candidates.set(`${directory}:${await fileSha1(path.join(folder, item.name))}`, `${directory}/${item.name}`)
     }
   }
   for (const entry of state.files) {

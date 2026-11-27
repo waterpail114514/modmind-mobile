@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { ProjectInfo } from '../../../../src/shared/types'
 import { parseStudioDraft, renderEffectWav, type StudioDraft } from '../../../../src/shared/soundStudio'
 import type { SoundDefinition, SoundEvent, SoundEventSave, SoundImportOptions, SoundImportResult, SoundLibraryAudio, SoundLibraryItem, SoundLibraryResult, SoundLibrarySource, SoundProcessOptions, SoundSource, SoundVariant } from '../../../../src/shared/soundLibrary'
-import { archiveEntries, archiveRead } from '../../../../src/main/archiveInspection'
+import { archiveEntries, archiveRead, strictArchiveFingerprintInfo, strictArchiveRead } from '../../../../src/main/archiveInspection'
 import { AUDIO_LIMIT, audioExtension, digestSound, readSoundBytes, runSoundFfmpeg, safeSoundPath, soundJson, soundResourceId, writeSoundAtomic } from './soundFiles'
 import { SoundVanilla } from './soundVanilla'
 
@@ -56,13 +56,18 @@ export class SoundLibraryService {
   private tail: Promise<unknown> = Promise.resolve()
   private controller: AbortController | null = null
   private vanilla: SoundVanilla | null = null
-  constructor(readonly project: ProjectInfo, readonly minecraftRoot: string, readonly cacheRoot: string) {}
+  constructor(readonly project: ProjectInfo, readonly minecraftRoot: string, readonly cacheRoot: string,
+    private readonly scopedPreferences?: () => Promise<Preferences>,
+    private readonly mobilePack?: {root:string; metadata:string; installed:string[]}) {}
   private data(relative: string): Promise<string> { return safeSoundPath(this.project.path, '.modmind/sounds/' + relative) }
-  private async preferences(): Promise<Preferences> { return await soundJson<Preferences>(await this.data('sources.json')) ?? { folders: [] } }
+  private async preferences(): Promise<Preferences> {
+    if (this.scopedPreferences) return this.scopedPreferences()
+    return await soundJson<Preferences>(await this.data('sources.json')) ?? { folders: [] }
+  }
   private async vanillaService(): Promise<SoundVanilla> {
     if (!this.vanilla) {
       const folders = (await this.preferences()).folders.filter(item => item.minecraft).map(item => item.path)
-      this.vanilla = new SoundVanilla(this.project.minecraftVersion, this.cacheRoot, [this.minecraftRoot, ...folders])
+      this.vanilla = new SoundVanilla(this.project.minecraftVersion, this.cacheRoot, [this.minecraftRoot, ...folders],Boolean(this.scopedPreferences))
     }
     return this.vanilla
   }
@@ -96,16 +101,17 @@ export class SoundLibraryService {
   }
   private async sources(): Promise<Source[]> {
     const sources: Source[] = []
-    for (const relative of ['src/main/resources', 'src/client/resources', ...['common', 'fabric', 'forge', 'neoforge', 'quilt'].map(module => module + '/src/main/resources')]) {
+    const editable = this.mobilePack ? [this.mobilePack.root] : ['src/main/resources', 'src/client/resources', ...['common', 'fabric', 'forge', 'neoforge', 'quilt'].map(module => module + '/src/main/resources')]
+    for (const relative of editable) {
       const root = await safeSoundPath(this.project.path, relative)
       if (await fs.access(path.join(root, 'assets')).then(() => true).catch(() => false)) sources.push({ id: relative, name: '项目 · ' + relative, kind: 'project', root, archive: false, editable: true })
     }
-    for (const relative of ['resource-packs', 'resourcepacks', 'mods', 'run/mods', '.modmind/minecraft/mods', '.modmind/minecraft/resourcepacks']) {
+    for (const relative of new Set(['resource-packs', 'resourcepacks', 'mods', 'run/mods', '.modmind/minecraft/mods', '.modmind/minecraft/resourcepacks', ...this.mobilePack?.installed ?? []])) {
       const root = await safeSoundPath(this.project.path, relative)
       const entries = await fs.readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error })
       for (const entry of entries) {
         if (sources.length >= 256) throw new Error('声音来源超过 256 个，请缩小项目资源范围')
-        if (entry.isSymbolicLink() || !entry.isDirectory() && !/\.(jar|zip)$/i.test(entry.name)) continue
+        if (relative + '/' + entry.name === this.mobilePack?.root || entry.isSymbolicLink() || !entry.isDirectory() && !/\.(jar|zip)$/i.test(entry.name)) continue
         const isMod = relative.endsWith('mods')
         sources.push({ id: relative + '/' + entry.name, name: entry.name, kind: isMod ? 'mod' : 'pack', root: await safeSoundPath(root, entry.name), archive: entry.isFile(), editable: false })
       }
@@ -137,9 +143,9 @@ export class SoundLibraryService {
     for (const source of await this.sources()) {
       result.sources.push({ id: source.id, name: source.name, kind: source.kind })
       try {
-        const names = source.archive ? await archiveEntries(source.root) : await this.walk(source.kind === 'project' ? await safeSoundPath(source.root, 'assets') : source.root, source.kind === 'library')
+        const names = source.archive ? (this.scopedPreferences ? (await strictArchiveFingerprintInfo(source.root,20000)).map(row=>row.path) : await archiveEntries(source.root)) : await this.walk(source.kind === 'project' ? await safeSoundPath(source.root, 'assets') : source.root, source.kind === 'library')
         const files = new Set(source.kind === 'project' ? names.map(name => 'assets/' + name) : names)
-        const read = (file: string): Promise<Buffer> => source.archive ? archiveRead(source.root, file) : readSoundBytes(source.root, file)
+        const read = (file: string): Promise<Buffer> => source.archive ? (this.scopedPreferences ? strictArchiveRead(source.root,file,2*1024*1024,20000) : archiveRead(source.root, file)) : readSoundBytes(source.root, file,this.scopedPreferences?2*1024*1024:AUDIO_LIMIT)
         for (const file of files) {
           const match = /^assets\/([a-z0-9_.-]+)\/sounds\.json$/.exec(file)
           if (!match) continue
@@ -189,8 +195,9 @@ export class SoundLibraryService {
     await this.list()
     const location = this.locations.get(id)
     if (!location) throw new Error('声音已变化，请刷新声音库')
-    const bytes = location.vanilla ? await (await this.vanillaService()).bytes(location.file, download, signal) : location.archive ? await archiveRead(location.root, location.file) : await readSoundBytes(location.root, location.file)
-    if (bytes.length > AUDIO_LIMIT) throw new Error('声音文件超过 64 MiB')
+    const limit=this.scopedPreferences ? 3*1024*1024 : AUDIO_LIMIT
+    const bytes = location.vanilla ? await (await this.vanillaService()).bytes(location.file, download, signal) : location.archive ? (this.scopedPreferences?await strictArchiveRead(location.root,location.file,limit,20000,signal):await archiveRead(location.root, location.file)) : await readSoundBytes(location.root, location.file,limit)
+    if (bytes.length > limit) throw new Error('声音文件超过预听容量')
     return { bytes, name: location.file }
   }
   async readAudio(id: string, download = false): Promise<SoundLibraryAudio> {
@@ -290,7 +297,7 @@ export class SoundLibraryService {
       if (input.key && (!existing || !existing.editable)) throw new Error('此声音事件为只读，请创建项目副本')
       if (existing && input.namespace !== existing.namespace) throw new Error('已存在事件不能直接改变命名空间；请复制为新事件')
       const location = existing ? this.eventFiles.get(existing.key)! : null
-      const file = location ? await safeSoundPath(location.source.root, location.file) : await safeSoundPath(this.project.path, 'src/main/resources/assets/' + input.namespace + '/sounds.json')
+      const file = location ? await safeSoundPath(location.source.root, location.file) : await safeSoundPath(this.project.path, (this.mobilePack?.root ?? 'src/main/resources') + '/assets/' + input.namespace + '/sounds.json')
       const old = await fs.readFile(file).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error })
       if (existing && digestSound(old ?? '') !== input.revision) throw new Error('声音文件已被其他操作修改；草稿已保留，请刷新后重新打开')
       const definitions: Record<string, SoundDefinition> = old ? JSON.parse(old.toString()) : {}
@@ -303,7 +310,13 @@ export class SoundLibraryService {
       }
       if (!input.remove) definitions[input.id] = input.definition
       assertNoCycles(definitions, input.namespace)
-      await this.commit([{ file, bytes: JSON.stringify(definitions, null, 2) + '\n' }])
+      const changes = [{ file, bytes: JSON.stringify(definitions, null, 2) + '\n' }]
+      if(this.mobilePack){
+        const metadata=await safeSoundPath(this.project.path,this.mobilePack.root+'/pack.mcmeta')
+        const exists=await fs.stat(metadata).catch(error=>{if(error.code!=='ENOENT')throw error})
+        if(!exists)changes.push({file:metadata,bytes:this.mobilePack.metadata})
+      }
+      await this.commit(changes)
     })
   }
   private async importOne(source: string, eventId: string, stream: boolean, signal: AbortSignal, filters: string[] = [], end?: number): Promise<void> {

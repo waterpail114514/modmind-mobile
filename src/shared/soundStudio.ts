@@ -44,6 +44,10 @@ export function changeEffectParameter(settings: string, key: string, value: numb
 export function mutateEffect(settings: string): string {
   const sound = new Sound(); sound.parse(settings); Preset.mutate(sound); return sound.serialize()
 }
+export function hasLegacyMusic(draft: StudioDraft): boolean {
+  return draft.music.tracks.some(track => track.notes.some(row => row.length)) || draft.music.drums.some(Boolean)
+}
+
 export function newStudioTrack(index: number): StudioTrack {
   return { id: String(index) + '-' + Date.now(), name: index ? '音轨 ' + (index + 1) : '旋律', waveform: index ? 'triangle' : 'sine', gain: .7, notes: studioPitches.map(() => []) }
 }

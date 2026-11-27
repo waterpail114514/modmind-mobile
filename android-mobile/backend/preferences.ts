@@ -16,7 +16,7 @@ export class MobileSettings{
       for(const key of Object.keys(patch))if(!Object.hasOwn(defaultMobilePreferences,key))throw Error('未知设置项：'+key)
       const next={...this.value,...patch} as MobilePreferences
       if(!['system','light','dark'].includes(next.theme)||!['managed','manual'].includes(next.approvalMode)||!['auto','china','official'].includes(next.gradleDownloadSource))throw Error('设置选项无效')
-      for(const key of ['reasoningExpanded','notificationsEnabled','allowLongerContext','offlineBuild'] as const)if(typeof next[key]!=='boolean')throw Error('开关设置无效')
+      for(const key of ['reasoningExpanded','notificationsEnabled','allowLongerContext','offlineBuild','acceptMinecraftEula'] as const)if(typeof next[key]!=='boolean')throw Error('开关设置无效')
       if(!Number.isInteger(next.fontScale)||next.fontScale<80||next.fontScale>125||!Number.isInteger(next.buildMemoryMb)||next.buildMemoryMb<512||next.buildMemoryMb>4096)throw Error('字体或构建内存超出范围')
       for(const key of ['workspacePrompt','inspirationPrompt'] as const)if(typeof next[key]!=='string'||Buffer.byteLength(next[key])>32768)throw Error('补充提示词不得超过 32 KiB')
       if(typeof next.networkProxyUrl!=='string'||next.networkProxyUrl.length>2048)throw Error('代理地址无效')

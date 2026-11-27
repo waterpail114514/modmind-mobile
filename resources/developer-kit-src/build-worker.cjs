@@ -89,6 +89,18 @@ async function main() {
       baseUrl: snapshot, paths: { '@modmind/sdk': ['sdk/index.d.ts'], 'react': [path.join(kit, 'types/react/index.d.ts')], 'react/*': [path.join(kit, 'types/react/*')],
         'react-dom': [path.join(kit, 'types/react-dom/index.d.ts')], 'react-dom/*': [path.join(kit, 'types/react-dom/*')], 'lucide-react': [path.join(kit, 'lucide.d.ts')] } }
     const host = ts.createCompilerHost(compilerOptions)
+    if(workerData.isolated){
+      const allowed=file=>typeof file==='string'&&[snapshot,kit].some(root=>path.resolve(file)===root||inside(root,path.resolve(file)))
+      for(const name of ['readFile','fileExists','directoryExists','getDirectories','readDirectory']){
+        const original=host[name]?.bind(host)
+        if(original)host[name]=(file,...args)=>allowed(file)?original(file,...args):name==='readFile'?undefined:name==='getDirectories'||name==='readDirectory'?[]:false
+      }
+      host.getSourceFile=(file,languageVersion)=>{
+        const text=host.readFile(file)
+        return text===undefined?undefined:ts.createSourceFile(file,text,languageVersion)
+      }
+      host.getCurrentDirectory=()=>snapshot
+    }
     host.getDefaultLibFileName = () => path.join(libs, 'lib.es2022.full.d.ts')
     host.getDefaultLibLocation = () => libs
     const program = ts.createProgram(sources.filter(file => /\.[cm]?tsx?$/.test(file.path)).map(file => path.join(snapshot, file.path)), compilerOptions, host)
@@ -103,6 +115,10 @@ async function main() {
     const hostShims = JSON.parse(await fs.readFile(path.join(kit, 'shims.json'), 'utf8'))
     const rendererSdk = `export function registerFeature(id,module) { const exports = Object.fromEntries([...module.pages,...(module.settings||[])].map(entry=>[entry.exportName||entry.id,entry.component])); window.__modmindRegisterFeature(id,{...module,...exports}); }`
     const confinement = platform => ({ name: 'developer-workspace', setup(build) {
+      if(workerData.isolated)build.onLoad({filter:/.*/,namespace:'file'},async args=>{
+        const target=await fs.realpath(args.path)
+        if(!inside(snapshot,target)&&target!==path.join(kit,'icons.mjs'))return {errors:[{text:'模块不在独立工程内'}]}
+      })
       build.onResolve({ filter: /.*/ }, async args => {
         if (platform === 'browser' && args.path === 'lucide-react') return { path: path.join(kit, 'icons.mjs') }
         if (platform === 'browser' && hostShims[args.path]) return { path: args.path, namespace: 'host' }
@@ -117,6 +133,7 @@ async function main() {
       build.onLoad({ filter: /.*/, namespace: 'sdk' }, () => ({ contents: platform === 'browser' ? rendererSdk : '', loader: 'js' }))
     } })
     const common = { bundle: true, sourcemap: false, logLevel: 'silent', absWorkingDir: snapshot, metafile: true,
+      ...(workerData.isolated?{tsconfigRaw:{compilerOptions:{jsx:'react-jsx'}}}:{}),
       loader: { '.png': 'dataurl', '.jpg': 'dataurl', '.jpeg': 'dataurl', '.svg': 'dataurl', '.webp': 'dataurl', '.woff2': 'dataurl' } }
     const backend = await esbuild.build({ ...common, entryPoints: [path.join(snapshot, 'main.ts')], outfile: path.join(output, 'main.cjs'), platform: 'node', format: 'cjs', target: 'node22', plugins: [confinement('node')] })
     const frontend = await esbuild.build({ ...common, entryPoints: [path.join(snapshot, 'renderer.tsx')], outfile: path.join(output, 'renderer.js'), platform: 'browser', format: 'iife', minify: true, jsx: 'automatic', plugins: [confinement('browser')] })

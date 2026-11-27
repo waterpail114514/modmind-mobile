@@ -62,7 +62,14 @@ try {
     check('existing MCP stdio transport initializes against mobile bridge', Boolean(initialized.result?.capabilities?.tools))
     const catalog = await client.request('tools/list', {})
     const names = catalog.result.tools.map(tool => tool.name)
-    check('MCP discovery exposes project reads, studio queries and host probes', names.includes('modmind_mobile_query') && names.includes('modmind_mobile_project') && names.every(name => ['modmind_mobile_query', 'modmind_mobile_studio', 'modmind_mobile_project','modmind_mobile_job','modmind_mobile_skills','modmind_mcp_probe', 'modmind_project_info'].includes(name)))
+    const readable = ['query','studio','project','job','skills','attachments','research','setup','git','raster','delegations','dependencies','mods','transactions','downloads','capacity'].map(name=>'modmind_mobile_'+name)
+    const expected = [...readable,'modmind_mcp_probe','modmind_project_info'].sort()
+    assert.deepEqual(names.toSorted(),expected)
+    for(const [tool,forbidden] of [['project','skin_save'],['project','delete'],['studio','note_save'],['job','cancel'],['skills','save'],['git','push']]){
+      const operations=catalog.result.tools.find(row=>row.name==='modmind_mobile_'+tool).inputSchema.properties.operation.enum
+      assert.ok(!operations.includes(forbidden),tool+'/'+forbidden)
+    }
+    check('MCP discovery exposes current read tools and hides operations that require write access',true)
     const read = await client.request('tools/call', { name: 'modmind_mobile_query', arguments: { operation: 'read', path: 'README.md' } })
     check('MCP actually reads shared service results', read.result.content.some(content => content.text?.includes('Android') || content.text?.includes('ModMind')))
     const proposal=await client.request('tools/call',{name:'modmind_mobile_studio',arguments:{operation:'image_draft',title:'像素图案',prompt:'aqua pixel icon'}})
@@ -88,7 +95,8 @@ try {
   const removed = await call('write', { operation: 'remove_mod', projectId: pack.id, fileName: 'local-test.jar' })
   check('imported JAR can be removed from the pack without deleting its original source', !removed.mods.length && jar.length === (await fs.readFile(path.join(mobileRoot, 'dist/runtime/gradle-wrapper.jar'))).length && !await fs.stat(path.join(workspace.projectsRoot, pack.id, 'mods/local-test.jar')).catch(() => null))
   const uploadedAgain = await fetch('http://127.0.0.1:20084/upload?projectId=' + pack.id + '&name=local-test.jar', { method: 'POST', headers: { 'x-modmind-token': token }, body: jar })
-  check('removed JAR can be imported again', uploadedAgain.ok)
+  assert.ok(uploadedAgain.ok, 'removed JAR could not be imported again: ' + await uploadedAgain.text())
+  check('removed JAR can be imported again', true)
   const manifestFile = path.join(workspace.projectsRoot, pack.id, 'modmind.pack.json')
   const originalManifest = await fs.readFile(manifestFile, 'utf8')
   const manifest = JSON.parse(originalManifest)

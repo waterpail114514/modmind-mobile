@@ -35,6 +35,7 @@ export interface DownloadRequest {
   retriesPerSource?: number
   trackActivity?: boolean
   signal?: AbortSignal
+  validateUrl?: (url: URL, initialUrl: URL) => void | Promise<void>
   validate?: (file: string) => Promise<void>
   onAttempt?: (progress: { source: DownloadSource; attempt: number; attemptsPerSource: number }) => void
   onProgress?: (progress: { source: DownloadSource; downloaded: number; total?: number }) => void
@@ -173,7 +174,8 @@ async function streamDownload(
     signal: abortSignal(request.signal, timeoutMs),
     bodyTimeout: request.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS,
     headersTimeout: request.headersTimeoutMs ?? 60_000,
-    requireHttpsRedirects: true
+    requireHttpsRedirects: true,
+    validateUrl: request.validateUrl
   })
   let bytes = 0
   try {

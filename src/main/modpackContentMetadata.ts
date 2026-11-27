@@ -92,7 +92,7 @@ export function classifyPath(relative: string): ModpackContentKind {
   if (top === 'saves') return 'worlds'
   if (['fancymenu_data', 'defaultoptions'].includes(top)) return 'ui'
   if (top === 'server.properties' || top === 'serverconfig') return 'server'
-  if (top === 'options.txt') return 'client'
+  if (top === 'options.txt' || normalized === 'optionsshaders.txt') return 'client'
   return 'other'
 }
 

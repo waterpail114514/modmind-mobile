@@ -238,6 +238,7 @@ export interface ProxiedRequestOptions {
   headersTimeout?: number
   body?: string
   requireHttpsRedirects?: boolean
+  validateUrl?: (url: URL, initialUrl: URL) => void | Promise<void>
 }
 
 export interface ProxiedResponse {
@@ -270,12 +271,14 @@ export async function proxiedUndiciRequest(url: string, options: ProxiedRequestO
 }
 
 async function actualProxiedRequest(url: string, options: ProxiedRequestOptions): Promise<ProxiedResponse> {
-  let current = new URL(url)
+  const initialUrl = new URL(url)
+  let current = initialUrl
   let headers = { ...options.headers }
   let method = options.method ?? 'GET'
   let body = options.body
   for (let redirects = 0; redirects <= 5; redirects += 1) {
     options.signal?.throwIfAborted()
+    await options.validateUrl?.(current, initialUrl)
     const route = await requestRoute(current.href)
     const response = await request(current, {
       method, headers, body, signal: options.signal, bodyTimeout: options.bodyTimeout,

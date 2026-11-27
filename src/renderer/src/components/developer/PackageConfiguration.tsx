@@ -3,6 +3,10 @@ import { Plus, Trash2 } from 'lucide-react'
 export default function PackageConfiguration({ content, readOnly, onChange }: { content: string; readOnly: boolean; onChange: (value: string) => void }): React.JSX.Element {
   let manifest: any
   try { manifest = JSON.parse(content) } catch { return <div className="developer-panel-message">清单不是有效 JSON，请切换到源码修正。</div> }
+  if(!manifest||typeof manifest!=='object'||Array.isArray(manifest)||![manifest.views??[],manifest.studios??[]].every(list=>Array.isArray(list)&&list.every(item=>item&&typeof item==='object'))||
+    manifest.studios?.some((s:any)=>s.creation?.fields&&(!Array.isArray(s.creation.fields)||s.creation.fields.some((f:any)=>!f||typeof f!=='object'||f.options&&(!Array.isArray(f.options)||f.options.some((o:any)=>!o||typeof o!=='object')))))){
+    return <div className="developer-panel-message">请在源码中检查清单及创建字段的结构。</div>
+  }
   const update = (mutate: (value: any) => void): void => { const value = structuredClone(manifest); mutate(value); onChange(JSON.stringify(value, null, 2) + '\n') }
   return <div className="developer-configuration">
     <fieldset disabled={readOnly}><legend>包信息</legend>
@@ -28,7 +32,7 @@ export default function PackageConfiguration({ content, readOnly, onChange }: { 
         </div>)}
         <button type="button" className="secondary-button compact" onClick={() => update(value => { value.studios[si].creation ??= { fields: [] }; value.studios[si].creation.fields.push({ id: `field-${value.studios[si].creation.fields.length + 1}`, title: '新字段', type: 'input', default: '' }) })}><Plus size={14} />添加字段</button>
       </fieldset>
-      <fieldset disabled={readOnly}><legend>AI 上下文</legend>{(['workbench', 'inspiration'] as const).map(surface => <label key={surface}>{surface === 'workbench' ? '工作台' : '灵感台'}<textarea className="developer-profile-input" value={studio.ai?.[surface]?.instructions ?? ''} onChange={event => update(value => { value.studios[si].ai[surface].instructions = event.target.value })} /></label>)}</fieldset>
+      <fieldset disabled={readOnly}><legend>AI 上下文</legend>{(['workbench', 'inspiration'] as const).map(surface => <label key={surface}>{surface === 'workbench' ? '工作台' : '灵感台'}<textarea aria-label={surface==='workbench'?'工作台指令':'灵感台指令'} className="developer-profile-input" value={studio.ai?.[surface]?.instructions ?? ''} onChange={event => update(value => { const studio=value.studios[si]; studio.ai??={}; studio.ai[surface]??={}; studio.ai[surface].instructions=event.target.value })} /></label>)}</fieldset>
     </div>)}
   </div>
 }

@@ -104,7 +104,7 @@ export class UserSkillStore {
     })
   }
 
-  import(source: string): Promise<UserSkillDocument> {
+  import(source: string, options: { enabled?: boolean; limit?: number } = {}): Promise<UserSkillDocument> {
     return this.mutate(async () => {
       const stat = await fs.lstat(source)
       if (stat.isSymbolicLink()) throw new Error('不支持导入符号链接')
@@ -126,7 +126,9 @@ export class UserSkillStore {
       await fs.mkdir(this.root, { recursive: true })
       const target = path.join(this.root, metadata.name)
       if (await fs.lstat(target).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error })) throw new Error('已存在同名 skill，请打开它进行编辑')
+      if (options.limit !== undefined && (await this.list()).length >= options.limit) throw new Error('自定义 Skill 数量达到上限')
       const temporary = path.join(this.root, `.import-${randomUUID()}`)
+      let previousDisabled: string[] | undefined
       try {
         if (stat.isDirectory()) {
           await fs.cp(directory, temporary, { recursive: true, dereference: false, filter: async file => {
@@ -138,7 +140,17 @@ export class UserSkillStore {
           await fs.writeFile(path.join(temporary, 'SKILL.md'), content, 'utf8')
         }
         parseUserSkill(await readSkillFile(path.join(temporary, 'SKILL.md')))
+        if (options.enabled === false) {
+          const disabled = await this.disabled()
+          if (!disabled.includes(metadata.name)) {
+            await this.writeDisabled([...disabled, metadata.name])
+            previousDisabled = disabled
+          }
+        }
         await fs.rename(temporary, target)
+      } catch (error) {
+        if (previousDisabled) await this.writeDisabled(previousDisabled)
+        throw error
       } finally { await fs.rm(temporary, { recursive: true, force: true }) }
       return this.read(metadata.name)
     })
