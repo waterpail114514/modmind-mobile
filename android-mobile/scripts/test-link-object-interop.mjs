@@ -41,6 +41,22 @@ public final class LinkFixture {
     String metadata = prepare.invoke(null, arguments).toString();
     if (!metadata.equals(prepare.invoke(null, arguments).toString())) throw new AssertionError("retry changed object manifest");
     System.out.println(metadata);
+    File storage = Files.createDirectory(folder.resolve("storage")).toFile();
+    Object[] backup = { folder.resolve("payload").toFile(), storage, key, 128 * 1024 * 1024 };
+    JSONArray original = (JSONArray) prepare.invoke(null, backup);
+    Path cached = storage.toPath().resolve("objects.json");
+    JSONArray stale = new JSONArray(original.toString());
+    stale.getJSONObject(0).put("unused", 1).put("sizeBytes", 1);
+    Files.writeString(cached, stale.toString());
+    JSONArray rebuilt = (JSONArray) prepare.invoke(null, backup);
+    if (!original.similar(rebuilt)) throw new AssertionError("backup retry sent stale descriptors");
+    Files.write(storage.toPath().resolve("block-1"), new byte[12]);
+    try {
+      prepare.invoke(null, backup);
+      throw new AssertionError("accepted a truncated storage block");
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      if (!(e.getCause() instanceof java.io.IOException)) throw e;
+    }
     Method cipher = MobileLinkExchange.class.getDeclaredMethod("cipher", int.class, byte[].class, byte[].class);
     cipher.setAccessible(true);
     byte[] incoming = Files.readAllBytes(folder.resolve("incoming"));

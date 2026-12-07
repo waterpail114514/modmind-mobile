@@ -31,7 +31,7 @@ const orderLabels: Record<string, string> = { pending: '待确认', quoted: '待
 const priceFields = [
   { key: 'basePeriods', label: '基础期', unit: '14 天', max: 2 },
   { key: 'storageSteps', label: '扩容', unit: '200 MiB', max: 5 },
-  { key: 'downloadSteps', label: '补充下载额度', unit: '1 GiB', max: 100 },
+  { key: 'downloadSteps', label: '补充下载额度', unit: '1 GiB', max: 10 },
 ] as const
 const defaultSteps = { basePeriods: 1, storageSteps: 0, downloadSteps: 0 }
 const orderState = (order: LinkRecord) => {
@@ -90,6 +90,13 @@ export default function LinkStorage({ onConnect }: { onConnect(): void }) {
   const canOrder = available && storage.ordersEnabled === true
   const selectingSpecs = stage === 'specs' && canOrder && !!status?.deviceId && !status.pendingOrder
   const prices = priceLoad.state === 'ready' ? priceLoad.prices : undefined
+  const chosenSpace = spaces?.find(space => space.kind === kind)
+  const now = Date.now()
+  const basePeriodRequired = spaces !== undefined && (!chosenSpace ||
+    Date.parse(string(chosenSpace.retrieveUntil)) <= now ||
+    (Number(steps.storageSteps) > 0 && Date.parse(string(chosenSpace.expiresAt)) <= now))
+  const minimum = { basePeriods: basePeriodRequired ? 1 : 0, storageSteps: 0, downloadSteps: 0 }
+  const needsBasePeriod = Number(steps.basePeriods) < minimum.basePeriods
   const state = order ? orderState(order) : ''
   const pending = ['pending', 'quoted'].includes(state) && !quoteExpired
   const cost = order && orderCost(order)
@@ -265,22 +272,22 @@ export default function LinkStorage({ onConnect }: { onConnect(): void }) {
       {canOrder && stage === 'specs' ? <Sheet key="specs" title="选择空间规格" close={closePurchase} className="cloud-purchase-sheet">
         <div className="panel-scroll cloud-purchase-content">
           {status.pendingOrder ? <div className="cloud-actions"><button className="primary-button" disabled={busy || refreshing} onClick={() => void quote(true)}>{busy ? '正在找回报价' : '找回上次报价'}</button></div> :
-            <form aria-label="云空间规格" onSubmit={event => { event.preventDefault(); if (prices) void quote(false) }}>
+            <form aria-label="云空间规格" onSubmit={event => { event.preventDefault(); if (prices && !needsBasePeriod) void quote(false) }}>
             <fieldset className="cloud-kind" aria-label="空间类型"><div>{(['private', 'backup'] as const).map(type => <button key={type} type="button" aria-pressed={kind === type} disabled={busy} onClick={() => setKind(type)}>{spaceName(type)}</button>)}</div></fieldset>
             {priceFields.map(({ key, label, unit, max }) => <div className="cloud-price-row" key={key}>
-              <label htmlFor={'cloud-' + key}><strong>{label}</strong><span>{unit}{prices ? ' / ' + credits(prices[key]) : ''}</span></label>
+              <label htmlFor={'cloud-' + key}><strong>{label}</strong><span>{unit}{prices ? ' / ' + credits(prices[key]) : ''}{key === 'basePeriods' && needsBasePeriod ? ' · 至少 1 份' : ''}</span></label>
               <div className="cloud-stepper">
-                <button type="button" aria-label={'减少' + label} disabled={busy || Number(steps[key]) <= 0} onClick={() => setSteps(current => ({ ...current, [key]: Math.min(max, Math.max(0, Math.ceil(Number(current[key])) - 1)) }))}><Minus size={16}/></button>
-                <input id={'cloud-' + key} type="number" inputMode="numeric" min={0} max={max} step={1} required value={steps[key]}
+                <button type="button" aria-label={'减少' + label} disabled={busy || Number(steps[key]) <= minimum[key]} onClick={() => setSteps(current => ({ ...current, [key]: Math.min(max, Math.max(minimum[key], Math.ceil(Number(current[key])) - 1)) }))}><Minus size={16}/></button>
+                <input id={'cloud-' + key} type="number" inputMode="numeric" min={minimum[key]} max={max} step={1} required value={steps[key]}
                   disabled={busy} onChange={event => setSteps({ ...steps, [key]: event.target.value === '' ? '' : Number(event.target.value) })}/>
-                <button type="button" aria-label={'增加' + label} disabled={busy || Number(steps[key]) >= max} onClick={() => setSteps(current => ({ ...current, [key]: Math.min(max, Math.max(0, Math.floor(Number(current[key])) + 1)) }))}><Plus size={16}/></button>
+                <button type="button" aria-label={'增加' + label} disabled={busy || Number(steps[key]) >= max} onClick={() => setSteps(current => ({ ...current, [key]: Math.min(max, Math.max(minimum[key], Math.floor(Number(current[key])) + 1)) }))}><Plus size={16}/></button>
               </div>
             </div>)}
             <div className="cloud-actions">
               {priceLoad.state === 'error' ? <button className="primary-button" type="button" onClick={() => {
                 setPriceLoad({ state: 'loading' })
                 setPriceRequest(current => current + 1)
-              }}>重新读取单价</button> : <button className="primary-button" disabled={busy || refreshing || !prices || !Object.values(steps).some(step => Number(step) > 0)}>
+              }}>重新读取单价</button> : <button className="primary-button" disabled={busy || refreshing || !prices || needsBasePeriod || !Object.values(steps).some(step => Number(step) > 0)}>
                 {busy ? '正在获取报价' : prices ? '确认规格' : '正在读取单价'}
               </button>}
             </div>

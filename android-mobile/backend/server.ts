@@ -89,7 +89,7 @@ import {attachmentKinds} from '../shared/attachments'
 export { MobileAssets } from './assets'
 export { MobileAi, MobileWorkspace }
 
-export const MOBILE_VERSION = '1.0.0-preview.4'
+export const MOBILE_VERSION = '1.0.0-preview.5'
 interface Context { projectId?: string; readOnly: boolean; ui?: boolean; checkpoint?:boolean;signal?:AbortSignal;sessionLifetime?:AbortSignal;capabilities?:TurnCapability[];publishPlan?:PublishTurnPlan;features?:InspirationFeatures;submit?:(input:unknown)=>Promise<unknown>;analysisReads?:number;readNotes?:()=>Promise<unknown>;external?:boolean;sessionId?:string;label?:string;lastSeen?:number;delegated?:boolean }
 const projectId = { type: 'string', pattern: '^[a-f0-9-]{36}$' }
 const turnCapabilitiesSchema={type:'array',maxItems:allTurnCapabilities.length,uniqueItems:true,items:{enum:allTurnCapabilities}}

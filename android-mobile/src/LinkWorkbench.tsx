@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, MessageSquare, Plus, Search, Square, SquarePen } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
+import { native } from './bridge'
 import type { AiSurface } from '../../src/shared/types'
 import ChatHeader from './ChatHeader'
 import ChatEmpty from './ChatEmpty'
 import HistoryCopy from './HistoryCopy'
 import Reply from './Reply'
 import Sheet from './Sheet'
-import { jobEndpoint, readLinkEvents, readLinkJob, readLinkList, readLinkPage, readLinkResult, submitLinkJob, terminalLinkJob } from './linkCatalog'
+import { jobEndpoint, readLinkEvents, readLinkJob, readLinkPage, readLinkResult, submitLinkJob, terminalLinkJob } from './linkCatalog'
 import { entity, errorMessage, idOf, link, linkRequest, record, rows, string, type LinkRecord } from './linkClient'
 
 type Props = {
@@ -15,6 +16,7 @@ type Props = {
   project: LinkRecord
   online: boolean
   surface: AiSurface
+  notice?: { jobId: string; conversationId: string }
   onSurface(value: AiSurface): void
   onProjects(): void
   onProjectChanged(project: LinkRecord): void
@@ -38,6 +40,46 @@ async function readHistoryPage(deviceId: string, projectId: string, conversation
   }
   return { messages, cursor, fetchedAt: Date.now() }
 }
+function HistoryMessage({ item, deviceId, projectId, conversationId, online }: {
+  item: LinkRecord; deviceId: string; projectId: string; conversationId: string; online: boolean
+}) {
+  const preview = string(item.content || item.text)
+  const cursor = string(item.bodyCursor), hash = string(item.bodyHash)
+  const [body, setBody] = useState(preview)
+  const [complete, setComplete] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const active = useRef<AbortController>()
+  useEffect(() => () => active.current?.abort(), [])
+  const expand = async () => {
+    if (active.current || !online) return
+    const controller = new AbortController()
+    active.current = controller
+    setLoading(true); setError('')
+    try {
+      let offset = body.length
+      for (;;) {
+        const part = await readLinkPage(deviceId, 'get_history', { projectId, conversationId, title: 'message-body-v2',
+          cursor, instruction: offset + ':' + hash }, controller.signal)
+        controller.signal.throwIfAborted()
+        const chunk = string(part.content)
+        if (part.offset !== offset || part.bodyHash !== hash || !chunk) throw new Error('消息已变化，请刷新对话')
+        offset += chunk.length
+        if (part.nextOffset !== null && part.nextOffset !== offset) throw new Error('消息分段不连续，请重试')
+        setBody(previous => previous + chunk)
+        if (part.nextOffset === null) { setComplete(true); break }
+      }
+    } catch (reason) { if (!controller.signal.aborted) setError(errorMessage(reason)) }
+    finally { active.current = undefined; if (!controller.signal.aborted) setLoading(false) }
+  }
+  return <div className={item.role === 'user' ? 'user-message' : 'assistant-message'}>
+    {item.role === 'user' ? body : <Reply text={body}/>}
+    {item.truncated === true && !complete ? cursor && hash ?
+      <button className="text-button" disabled={!online || loading} onClick={() => void expand()}>{loading ? '正在读取全文…' : error ? '继续读取全文' : '展开全文'}</button>
+      : <small className="muted">更新电脑端后可在手机查看全文</small> : null}
+    {error ? <small role="alert">{error}</small> : null}
+  </div>
+}
 const savedJob = (key: string): ActiveJob | undefined => {
   const id = sessionStorage.getItem(key)
   return id ? { id } : undefined
@@ -56,14 +98,14 @@ const savedSelections = (): { scope: string; id: string }[] => {
   catch { return [] }
 }
 
-export default function LinkWorkbench({ device, project, online, surface, onSurface, onProjects, onProjectChanged }: Props) {
+export default function LinkWorkbench({ device, project, online, notice, surface, onSurface, onProjects, onProjectChanged }: Props) {
   const deviceId = idOf(device, 'device'), projectId = idOf(project, 'project')
   const revision = string(project.revision || project.baseRevision)
   const catalogKey = 'modmind.link.job.' + deviceId + '.' + projectId
   const scope = catalogKey + '.' + surface
   const jobKey = surface === 'workspace' ? catalogKey : scope
-  const [chats, setChats] = useState<LinkRecord[] | undefined>(() => chatDirectories.get(catalogKey))
-  const [selected, setSelected] = useState<string | undefined>(() => savedSelections().find(item => item.scope === scope)?.id)
+  const [chats, setChats] = useState<LinkRecord[] | undefined>(() => chatDirectories.get(scope))
+  const [selected, setSelected] = useState<string | undefined>(() => notice?.conversationId || savedSelections().find(item => item.scope === scope)?.id)
   const selectionRef = useRef(selected)
   const select = useCallback((id: string) => {
     selectionRef.current = id
@@ -72,7 +114,15 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
     catch { /* The active selection still works when storage is unavailable. */ }
   }, [scope])
   const [showHistory, setShowHistory] = useState(false)
+  const [directoryCursor, setDirectoryCursor] = useState('')
+  const [loadingDirectory, setLoadingDirectory] = useState(false)
+  const [directoryPage, setDirectoryPage] = useState('')
   const [historySearch, setHistorySearch] = useState('')
+  const [directoryQuery, setDirectoryQuery] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => { setDirectoryQuery(historySearch.trim()); setDirectoryPage('') }, 300)
+    return () => clearTimeout(timer)
+  }, [historySearch])
   const [showActions, setShowActions] = useState(false)
   const [history, setHistory] = useState<LinkRecord[]>(() => recentHistory.get(scope + '.' + selected)?.messages ?? [])
   const [historyCursor, setHistoryCursor] = useState(() => recentHistory.get(scope + '.' + selected)?.cursor ?? '')
@@ -80,10 +130,11 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
   const [readingOlder, setReadingOlder] = useState(false)
   const [historyRefresh, setHistoryRefresh] = useState(0)
   const [hasNewer, setHasNewer] = useState(false)
+  const [sending, setSending] = useState('')
   const [error, setError] = useState('')
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [activeJob, setActiveJob] = useState<ActiveJob | undefined>(() => savedJob(jobKey))
+  const [activeJob, setActiveJob] = useState<ActiveJob | undefined>(() => notice ? { id: notice.jobId, conversationId: notice.conversationId } : savedJob(jobKey))
   const [job, setJob] = useState<LinkRecord>()
   const [events, setEvents] = useState<LinkRecord[]>([])
   const [answer, setAnswer] = useState('')
@@ -104,11 +155,13 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
   const jobId = activeJob?.id
   const status = string(job?.status)
   const running = !!jobId && !terminalLinkJob(status)
-  const jobConversationId = activeJob?.conversationId || string(job?.conversationId)
+  const createdConversationId = jobId && job?.title === 'new-workspace-v2' ? 'ws-link-' + jobId
+    : jobId && job?.title === 'new-inspiration-v2' ? 'idea-link-' + jobId : ''
+  const jobConversationId = activeJob?.conversationId || string(job?.conversationId) || createdConversationId
   const turn = jobConversationId === conversationId || !jobConversationId ? activeJob : undefined
   const can = (operation: string) => !Array.isArray(project.operations) || project.operations.includes(operation)
   const showTurn = !!turn && (activeJob?.conversationId !== undefined || !!job)
-  const activePrompt = activeJob?.prompt || (job?.operation === 'continue_conversation' ? string(job.instruction) : '')
+  const activePrompt = activeJob?.prompt || (['continue_conversation','edit'].includes(string(job?.operation)) ? string(job?.instruction) : '')
   const activeTurnId = jobId && 'turn-link-' + jobId
   const turnSaved = !!activeTurnId && history.some(item => item.role === 'assistant' && item.turnId === activeTurnId)
   const promptSaved = !!activeTurnId && history.some(item => item.role === 'user' && item.turnId === activeTurnId)
@@ -124,18 +177,26 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
   useEffect(() => {
     if (!online || !needsChatList) return
     const controller = new AbortController()
-    void readLinkList(deviceId, 'list_conversations', 'conversations', { projectId }, controller.signal, batch => {
-      if (!controller.signal.aborted && !chatDirectories.has(catalogKey) && batch.some(item => belongsToSurface(item, surface))) setChats(batch)
-    }).then(entries => {
-      if (!controller.signal.aborted) { remember(chatDirectories, catalogKey, entries); setChats(entries) }
+    setLoadingDirectory(true)
+    const directoryKey = directoryQuery ? scope + '/search/' + directoryQuery : scope
+    void readLinkPage(deviceId, 'list_conversations', { projectId, title: surface, limit: 10, ...(directoryQuery ? { instruction: directoryQuery } : {}), ...(directoryPage ? { cursor: directoryPage } : {}) }, controller.signal).then(page => {
+      if (controller.signal.aborted) return
+      const entries = rows(page, 'conversations')
+      const previous = directoryPage ? chatDirectories.get(directoryKey) ?? [] : []
+      const combined = [...new Map([...previous, ...entries].map(item => [idOf(item, 'conversation'), item])).values()]
+      const next = string(page.nextCursor)
+      if (next && next === directoryPage) throw new Error('对话目录已变化，请重新打开')
+      remember(chatDirectories, directoryKey, combined)
+      setChats(combined); setDirectoryCursor(next)
+      if (selectionRef.current === undefined && !combined.some(item => belongsToSurface(item, surface)) && next) setDirectoryPage(next)
     }).catch(reason => {
-      if (!controller.signal.aborted && !chatDirectories.has(catalogKey)) { setChats(previous => previous ?? []); setError(errorMessage(reason)) }
-    })
+      if (!controller.signal.aborted) { setChats(previous => previous ?? []); setError(errorMessage(reason)) }
+    }).finally(() => { if (!controller.signal.aborted) setLoadingDirectory(false) })
     return () => controller.abort()
-  }, [deviceId, projectId, online, folderRefresh, catalogKey, needsChatList, surface])
+  }, [deviceId, projectId, online, folderRefresh, scope, needsChatList, surface, directoryPage, directoryQuery])
 
   useEffect(() => {
-    if (!conversationId || !online) { setReading(false); return }
+    if (!conversationId || !online || (running && (conversationId === 'ws-link-' + jobId || conversationId === 'idea-link-' + jobId))) { setReading(false); return }
     const key = scope + '.' + conversationId
     const cached = recentHistory.get(key)
     if (!historyRefresh && cached?.messages.length && Date.now() - cached.fetchedAt < 15_000) {
@@ -150,9 +211,13 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
       if (!controller.signal.aborted && (!cached?.messages.length || historyRefresh)) setError(errorMessage(reason))
     }).finally(() => { if (!controller.signal.aborted) setReading(false) })
     return () => controller.abort()
-  }, [deviceId, projectId, conversationId, online, historyRefresh, scope])
+  }, [deviceId, projectId, conversationId, online, historyRefresh, scope, running, jobId])
   useEffect(() => () => olderRequest.current?.abort(), [])
 
+  useEffect(() => {
+    void native('viewRemoteTask', { jobId: turn?.id ?? '' }).catch(() => {})
+    return () => { void native('viewRemoteTask', { jobId: '' }).catch(() => {}) }
+  }, [turn?.id])
   useEffect(() => {
     if (!jobId) return
     let current = true, busy = false, after = 0
@@ -160,7 +225,7 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
     const poll = async () => {
       if (!current || busy || document.hidden) return
       busy = true
-      let again = true, wait = 2400
+      let again = true, wait = after ? 2400 : 850
       try {
         const detail = await readLinkJob(jobId)
         if ((detail.targetDeviceId && detail.targetDeviceId !== deviceId) || (detail.projectId && detail.projectId !== projectId))
@@ -181,6 +246,7 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
           const next = string(result.revision)
           if (next && next !== string(projectRef.current.revision)) projectChanged.current({ ...projectRef.current, revision: next })
           setAnswer(string(result.answer))
+          if (result.answerTruncated === true && selectionRef.current === (idOf(record(result.conversation), 'conversation') || previousConversation)) setHistoryRefresh(value => value + 1)
           if (result.conversation) {
             const chat = record(result.conversation)
             setChats(previous => previous && [chat, ...previous.filter(item => idOf(item, 'conversation') !== idOf(chat, 'conversation'))])
@@ -245,9 +311,20 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
     }
   }
   const start = (operation: string, prompt?: string) => run(async () => {
-    if (running || !online || !revision || (prompt && choosingDefault)) return
+    if (running || !online || (!revision && !project.summaryOnly) || (prompt && choosingDefault)) return
+    if (prompt) setSending(prompt)
+    try {
+    let actualRevision = revision
+    if (!actualRevision) {
+      const result = await readLinkPage(deviceId, 'list_projects', { projectId, title: 'project-detail-v2' })
+      const detail = record(result.project)
+      actualRevision = string(detail.revision)
+      if (idOf(detail, 'project') !== projectId || !actualRevision) throw new Error('电脑暂时无法读取工程版本')
+      projectChanged.current(detail)
+    }
     let chatId = conversationId
-    if (prompt && !chatId) {
+    const inlineChat = !!prompt && !chatId && project.inlineChat === true && can('edit')
+    if (prompt && !chatId && !inlineChat) {
       const id = pendingConversation.current || await submitLinkJob(deviceId, 'create_conversation', {
         projectId, title: prompt.slice(0, 60), ...(surface === 'inspiration' ? { instruction: 'inspiration' } : {})
       })
@@ -260,7 +337,12 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
       select(chatId)
       setChats(previous => [chat, ...(previous ?? [])])
     }
-    const id = await submitLinkJob(deviceId, operation, { projectId, revision, ...(chatId ? { conversationId: chatId } : {}), ...(prompt ? { instruction: prompt } : {}) })
+    const id = await submitLinkJob(deviceId, inlineChat ? 'edit' : operation, { projectId, revision: actualRevision,
+      ...(inlineChat ? { title: surface === 'inspiration' ? 'new-inspiration-v2' : 'new-workspace-v2' } : {}), ...(chatId ? { conversationId: chatId } : {}), ...(prompt ? { instruction: prompt } : {}) }, surface)
+    if (inlineChat) {
+      chatId = (surface === 'inspiration' ? 'idea-link-' : 'ws-link-') + id
+      select(chatId)
+    }
     if (activeTurnId && activePrompt && turn && answer && !turnSaved) {
       setHistory(previous => {
         const saved = previous.filter(item => item.turnId === activeTurnId)
@@ -274,6 +356,7 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
     allowAutoScroll.current = true
     sessionStorage.setItem(jobKey, id)
     setJob(undefined); setEvents([]); setAnswer(''); setApproved({}); setAccepted([]); setActiveJob({ id, prompt, conversationId: chatId }); setText('')
+    } finally { setSending('') }
   })
   const stop = () => run(async () => {
     if (!jobId) return
@@ -293,7 +376,7 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
     if (eventKind(item) === 'approval_required' && data.approvalId) approvals.set(string(data.approvalId), item)
   }
   const activity = events.filter(item => ['step','log','diff','failed','cancelled'].includes(eventKind(item)))
-  const openHistory = () => { setShowHistory(true); if (online) setFolderRefresh(value => value + 1) }
+  const openHistory = () => { setDirectoryPage(''); setHistorySearch(''); setDirectoryQuery(''); setShowHistory(true); if (online) setFolderRefresh(value => value + 1) }
   const matchingChats = visibleChats.filter(item => titleOf(item).toLocaleLowerCase().includes(historySearch.trim().toLocaleLowerCase()))
   const chatRows = matchingChats.map(item => <button type="button" className="history-row" key={idOf(item, 'conversation')}
     aria-label={titleOf(item) || '对话'} aria-pressed={idOf(item, 'conversation') === conversationId} onClick={() => choose(item)}>
@@ -313,14 +396,15 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
         ? <div className="chat-empty" role="status"><p className="working-status">正在同步对话</p></div>
         : !error ? <ChatEmpty surface={surface}/> : null : null}
       {historyCursor ? <button className="text-button conversation-page" disabled={reading || readingOlder || !online} onClick={() => void older()}>{readingOlder ? '正在读取…' : '更早的消息'}</button> : null}
-      {history.map((item, index) => <div className={item.role === 'user' ? 'user-message' : 'assistant-message'}
-        key={string(item.id) || index}>{item.role === 'user' ? string(item.content || item.text) : <Reply text={string(item.content || item.text)}/>}{item.truncated === true ? <small className="muted">内容过长，请在电脑查看全文</small> : null}</div>)}
+      {history.map((item, index) => <HistoryMessage key={[conversationId, string(item.id) || index, string(item.bodyHash), string(item.content || item.text).length].join('/')}
+        item={item} deviceId={deviceId} projectId={projectId} conversationId={conversationId} online={online}/>)}
       {hasNewer ? <button className="text-button conversation-page" disabled={reading || readingOlder || !online} onClick={() => { allowAutoScroll.current = true; setHistoryRefresh(value => value + 1) }}>回到最新</button> : null}
+      {sending ? <div className="user-message">{sending}<small role="status">发送中</small></div> : null}
       {showTurn && activePrompt && !promptSaved && !turnSaved ? <div className="user-message">{activePrompt}</div> : null}
       {showTurn && jobId ? <section className="chat-turn" aria-label="电脑执行过程">
-        {running ? <div className="working-status" role="status"><span className="activity-dot"/>{status === 'cancel_requested' ? '正在停止' : string(latest?.message) || '等待电脑处理'}</div> : null}
+        {running ? <div className="working-status" role="status"><span className="activity-dot"/>{status === 'cancel_requested' ? '正在停止' : string(latest?.message) || (status === 'running' || status === 'claimed' ? '电脑已接单' : '等待电脑接单')}</div> : null}
         {answer && !turnSaved ? <div className="assistant-message final-message"><Reply text={answer}/></div> : null}
-        {activity.length ? <details className="turn-actions"><summary>执行过程</summary><div>{activity.map(item =>
+        {activity.length ? <details className="turn-actions"><summary>执行过程 · {activity.length} 条记录</summary><div>{activity.map(item =>
           <div key={eventSequence(item)}><p>{string(item.message || item.failureCode)}</p>{eventKind(item) === 'diff' ? rows(item.data, 'items').map(file =>
             <p key={string(file.path)}>{file.before && file.after ? '修改' : file.after ? '新增' : '移除'} · {string(file.path)}</p>) : null}</div>)}</div></details> : null}
         {running ? [...approvals].map(([id, item]) => <div className="link-job" key={id}>
@@ -351,17 +435,17 @@ export default function LinkWorkbench({ device, project, online, surface, onSurf
       <textarea rows={1} aria-label="AI 消息" value={text} maxLength={2000} readOnly={running || busy}
         placeholder={online ? (surface === 'inspiration' ? '聊聊你的想法' : '发消息给电脑') : '电脑离线，暂不可发送'} onChange={event => setText(event.target.value)}/>
       <div className="composer-bottom">
-        {surface === 'workspace' && (can('build') || can('test')) ? <button className="icon-button" type="button" aria-label="项目操作" disabled={!online || running || busy || !revision}
+        {surface === 'workspace' && (can('build') || can('test')) ? <button className="icon-button" type="button" aria-label="项目操作" disabled={!online || running || busy || (!revision && !project.summaryOnly)}
           onClick={() => setShowActions(true)}><Plus size={22}/></button> : null}
         {running ? <button className="send-button" type="button" aria-label="停止 AI" disabled={busy || status === 'cancel_requested'} onClick={() => void stop()}><Square size={16} fill="currentColor"/></button> :
-          <button className="send-button" aria-label="发送消息" disabled={!online || !revision || !text.trim() || busy || choosingDefault || !can('continue_conversation')}><ArrowUp size={22}/></button>}
+          <button className="send-button" aria-label="发送消息" disabled={!online || (!revision && !project.summaryOnly) || !text.trim() || busy || choosingDefault || !can('continue_conversation')}><ArrowUp size={22}/></button>}
       </div>
     </form>
     <AnimatePresence>{showHistory ? <Sheet key="history" title="对话历史" className="history-sheet" side="right" close={() => setShowHistory(false)}><div className="panel-scroll">
       <label className="drawer-search"><Search size={17}/><input aria-label="搜索对话" placeholder="搜索对话" value={historySearch} onChange={event => setHistorySearch(event.target.value)}/></label>
       <button type="button" className="history-row history-new" disabled={busy || running} onClick={() => choose()}><SquarePen size={18}/><span>新建对话</span><Plus size={16}/></button>
       <p className="history-section">{surface === 'inspiration' ? '灵感台' : '工作台'}</p>
-      {chatRows}{!matchingChats.length ? <p className="empty-small">{historySearch ? '没有匹配对话' : !chats && online ? '正在同步对话' : '还没有对话'}</p> : null}
+      {chatRows}{directoryCursor ? <button className="text-button" disabled={!online || loadingDirectory} onClick={() => setDirectoryPage(directoryCursor)}>加载更多对话</button> : null}{!matchingChats.length ? <p className="empty-small">{historySearch ? '没有匹配对话' : !chats && online ? '正在同步对话' : '还没有对话'}</p> : null}
     </div></Sheet> : null}</AnimatePresence>
     {showActions ? <Sheet title="项目操作" close={() => setShowActions(false)}><div className="panel-scroll">
       {(['build','test'] as const).filter(can).map(operation => <button type="button" key={operation} className="file-row" onClick={() => {

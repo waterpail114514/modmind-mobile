@@ -54,9 +54,11 @@ final class MobileLink {
     private static final String LOGIN_REDIRECT = "top.ether-studio.modmind:/link/callback";
 
     private final SharedPreferences storage;
+    private final RemoteJobNotifications remoteNotices;
     private final MobileLinkExchange exchange;
     private final ClipboardManager clipboard;
     MobileLink(Context context, MobileLinkExchange.LocalFiles files) {
+        remoteNotices = new RemoteJobNotifications(context);
         storage = context.getSharedPreferences("modmind-link", Context.MODE_PRIVATE);
         exchange = new MobileLinkExchange(this, new File(context.getCacheDir(), "link-objects"), files);
         clipboard = context.getSystemService(ClipboardManager.class);
@@ -286,6 +288,28 @@ final class MobileLink {
         return status(state);
     }
 
+    private void validateOrderBasePeriod(JSONObject state, JSONObject proposed) throws Exception {
+        JSONObject data = authorized(state, "GET", "/storage/spaces", null, null).getJSONObject("data");
+        JSONArray spaces = data.optJSONArray("items");
+        if (spaces == null) spaces = data.optJSONArray("spaces");
+        if (spaces == null) throw new IOException("暂时无法核对云空间状态，请重试");
+        String kind = proposed.optString("kind");
+        long now = System.currentTimeMillis();
+        for (int index = 0; index < spaces.length(); index++) {
+            JSONObject space = spaces.optJSONObject(index);
+            if (space == null || !kind.equals(space.optString("kind"))) continue;
+            if (!isPastSpaceDeadline(space.optString("retrieveUntil"), now) &&
+                    !(proposed.optInt("storageSteps") > 0 && isPastSpaceDeadline(space.optString("expiresAt"), now))) return;
+            break;
+        }
+        throw new IOException("请至少选择 1 份基础期");
+    }
+
+    private static boolean isPastSpaceDeadline(String value, long now) {
+        try { return java.time.Instant.parse(value).toEpochMilli() <= now; }
+        catch (java.time.format.DateTimeParseException error) { return false; }
+    }
+
     private JSONObject call(JSONObject state, JSONObject input) throws Exception {
         String path = input.getString("path"), method = input.optString("method", "GET");
         URI uri = URI.create(path);
@@ -299,7 +323,23 @@ final class MobileLink {
                 body.put("requestId", key);
                 return authorized(state, method, path, key, body);
             }
-            return submit(state, endpoint, "job", body);
+            JSONObject result = submit(state, endpoint, "job", body);
+            if (body != null && body.optString("operation").matches("continue_conversation|edit|build|test")) {
+                // Register before returning to the WebView, which can already be paused.
+                try {
+                    JSONObject job = result.getJSONObject("data");
+                    if (job.optJSONObject("job") != null) job = job.getJSONObject("job");
+                    String id = job.optString("id", job.optString("jobId"));
+                    String surface = "inspiration".equals(input.optString("surface")) ? "inspiration" : "workspace";
+                    String chat = body.optString("conversationId");
+                    if (chat.isEmpty() && "edit".equals(body.optString("operation")))
+                        chat = ("inspiration".equals(surface) ? "idea-link-" : "ws-link-") + id;
+                    remoteNotices.watch(new JSONObject().put("jobId",id).put("owner",status(state).getString("deviceId"))
+                        .put("deviceId",body.getString("targetDeviceId")).put("projectId",body.getString("projectId"))
+                        .put("conversationId",chat).put("surface",surface));
+                } catch (Exception ignored) { /* A notification failure does not undo an accepted task. */ }
+            }
+            return result;
         }
         if ("POST".equals(method) && "/storage/orders".equals(endpoint)) return submit(state, endpoint, "order", body);
         String idempotency = "GET".equals(method) ? null : input.getString("key");
@@ -312,6 +352,18 @@ final class MobileLink {
         boolean job = "job".equals(kind);
         String pendingKey = job ? "pendingJob" : "pendingOrder";
         JSONObject pending = state.optJSONObject(pendingKey);
+        if (!job && pending != null && pending.getJSONObject("body").optDouble("downloadSteps") > 10) {
+            state.remove(pendingKey);
+            save(state);
+            pending = null;
+            if (proposed == null) throw new IOException("上次选择的下载额度超过 10 份，请重新选择。已生成的报价可在购买记录中查看。");
+        }
+        if (!job && proposed != null) {
+            Object steps = proposed.opt("downloadSteps");
+            if (!(steps instanceof Number)) throw new IOException("下载额度须为 0 至 10 的整数");
+            double count = ((Number) steps).doubleValue();
+            if (count != Math.rint(count) || count < 0 || count > 10) throw new IOException("下载额度须为 0 至 10 的整数");
+        }
         if (pending != null && proposed != null) {
             if (job) proposed.put("requestId", pending.getString("key"));
             if (!pending.getJSONObject("body").toString().equals(proposed.toString()))
@@ -319,6 +371,9 @@ final class MobileLink {
         }
         if (pending == null) {
             if (proposed == null) throw new IOException("没有待恢复的请求");
+            if (!job && proposed.optDouble("basePeriods") == 0) {
+                validateOrderBasePeriod(state, proposed);
+            }
             String key = newKey();
             if (job) proposed.put("requestId", key);
             if (proposed.toString().getBytes(StandardCharsets.UTF_8).length > REQUEST_LIMIT) throw new IOException("联动请求超过 8 KiB");
@@ -547,7 +602,7 @@ final class MobileLink {
         return value;
     }
     private static String newKey() { return UUID.randomUUID().toString(); }
-    private static boolean unexpired(String value, long grace) {
+    static boolean unexpired(String value, long grace) {
         try { return Instant.parse(value).toEpochMilli() > System.currentTimeMillis() + grace; }
         catch (RuntimeException invalid) { return false; }
     }

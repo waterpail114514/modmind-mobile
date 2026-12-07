@@ -1,6 +1,6 @@
 import { rpc } from './bridge'
 import { size, waitJob } from './jobs'
-import { ensureDevicePairing } from './linkCatalog'
+import { ensureDevicePairing, readLinkPage } from './linkCatalog'
 import { entity, idOf, LinkError, link, linkRequest, linkState, record, rows, string, type LinkRecord } from './linkClient'
 import type { Project } from './types'
 
@@ -120,6 +120,12 @@ export async function runProjectTransfer(request: ProjectTransferRequest, contro
     signal.throwIfAborted()
     let logicalId = idOf(project as unknown as LinkRecord, 'project')
     let revision = string(record(project).revision)
+    if (direction === 'receive' && record(project).summaryOnly && !revision) {
+      const detail = await readLinkPage(peer, 'list_projects', { projectId: logicalId, title: 'project-detail-v2' }, signal)
+      if (idOf(record(detail.project), 'project') !== logicalId) throw new Error('电脑未返回对应项目')
+      revision = string(record(detail.project).revision)
+      if (!revision) throw new Error('电脑暂时无法读取工程版本')
+    }
     if (direction === 'send') {
       const identity = await rpc<{ projectId: string }>('project', { operation: 'link_identity', projectId: project.id })
       logicalId = identity.projectId

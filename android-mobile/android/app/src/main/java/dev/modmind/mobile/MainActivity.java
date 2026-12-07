@@ -43,6 +43,7 @@ import java.util.zip.ZipOutputStream;
 public final class MainActivity extends Activity {
     private GameInstanceBinding gameInstances;
     private String notificationRequest;
+    private RemoteJobNotifications remoteNotices;
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == 57 && notificationRequest != null) { String id = notificationRequest; notificationRequest = null; try { reply(id, new JSONObject().put("allowed", results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED), null); } catch (Exception ignored) { } }
@@ -66,6 +67,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        remoteNotices = new RemoteJobNotifications(this);
+        remoteNotices.receiveTap(getIntent());
         gameInstances=new GameInstanceBinding(this);
         mobileLink = new MobileLink(getApplicationContext(), new MobileLinkExchange.LocalFiles() {
             @Override public File artifact(String id) throws Exception { return linkArtifact(id); }
@@ -150,13 +153,16 @@ public final class MainActivity extends Activity {
         }
     }
     @Override protected void onPause(){
+        RemoteJobNotifications.activityVisible=false;
         activityPaused=true;notifyActivityVisibility();if(web!=null)web.onPause();super.onPause();
     }
     @Override protected void onResume(){
+        RemoteJobNotifications.activityVisible=true;
         super.onResume();if(gameInstances!=null)workers.execute(gameInstances::prune);activityPaused=false;if(web!=null)web.onResume();notifyActivityVisibility();
     }
     @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent); setIntent(intent); receiveLogin(intent);
+        super.onNewIntent(intent); setIntent(intent); receiveLogin(intent); remoteNotices.receiveTap(intent);
+        if (web != null) web.evaluateJavascript("window.dispatchEvent(new Event('modmind-remote-tap'))", null);
     }
     private void receiveLogin(Intent intent) {
         Uri callback = intent == null ? null : intent.getData();
@@ -248,6 +254,9 @@ public final class MainActivity extends Activity {
                         case "link": reply(id, mobileLink.execute(input), null); break;
                         case "bundledLicenses": reply(id, BundledLicenses.read(MainActivity.this, input), null); break;
                         case "appearance": { int scale = Math.max(80, Math.min(125, input.optInt("fontScale", 100))); runOnUiThread(() -> web.getSettings().setTextZoom(scale)); reply(id, new JSONObject(), null); break; }
+                        case "remoteNoticeSettings": remoteNotices.configure(input.optBoolean("enabled")); reply(id,new JSONObject(),null); break;
+                        case "viewRemoteTask": RemoteJobNotifications.visibleJob=input.optString("jobId"); reply(id,new JSONObject(),null); break;
+                        case "remoteNoticeTap": reply(id,remoteNotices.pendingTap(input.optString("consumed")),null); break;
                         case "notificationPermission": {
                             if (android.os.Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) reply(id, new JSONObject().put("allowed", true), null);
                             else { notificationRequest = id; runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 57)); } break;

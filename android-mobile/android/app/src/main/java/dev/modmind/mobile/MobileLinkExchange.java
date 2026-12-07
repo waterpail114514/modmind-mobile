@@ -441,18 +441,78 @@ final class MobileLinkExchange {
         byte[] key = recoveryKey(recovery, project, revision);
         File directory = directory(me, String.join("/", "save", artifactId, kind, String.valueOf(retention), label, MobileLink.sha256(recovery)));
         try {
-            JSONArray manifest = prepare(file, directory, key, STORAGE);
-            JSONObject body = new JSONObject().put("kind", kind).put("projectId", project).put("revision", revision)
-                .put("label", label).put("scope", "project").put("objects", manifest);
-            if ("backup".equals(kind)) body.put("retentionDays", retention);
-            JSONObject version = entity(post(state, "/storage/versions", body, "storage-" + directory.getName()), "version");
-            equal(version, "kind", kind);
-            equal(version, "projectId", project);
-            equal(version, "revision", revision);
-            String route = "/storage/versions/" + itemId(version, "version");
+            File receipt = new File(directory, "version-id");
+            String versionId = receipt.isFile() ? id(new String(Files.readAllBytes(receipt.toPath()), StandardCharsets.UTF_8)) : null;
+            JSONArray manifest;
+            JSONObject version = null;
+            File requestFile = new File(directory, "create-key");
+            if (versionId != null) {
+                try {
+                    version = entity(get(state, "/storage/versions/" + versionId), "version");
+                    checkStorageVersion(version, versionId, kind, project, revision);
+                    if (storageReady(version)) return version;
+                    if (Set.of("deleted", "expired").contains(stateOf(version))) version = null;
+                } catch (MobileLink.SiteError error) {
+                    if (!Set.of("VERSION_NOT_FOUND", "STORAGE_VERSION_NOT_FOUND").contains(error.code)) throw error;
+                }
+                if (version == null) {
+                    writeReceipt(directory, requestFile, UUID.randomUUID().toString());
+                    Files.deleteIfExists(new File(directory, "objects.json").toPath());
+                    Files.deleteIfExists(receipt.toPath());
+                }
+            }
+            if (version == null) {
+                String requestKey;
+                if (requestFile.isFile()) {
+                    requestKey = id(new String(Files.readAllBytes(requestFile.toPath()), StandardCharsets.UTF_8));
+                } else {
+                    // Preserve the old request key when an earlier client may have already reserved this upload.
+                    requestKey = new File(directory, "objects.json").isFile() ? "storage-" + directory.getName() : UUID.randomUUID().toString();
+                    writeReceipt(directory, requestFile, requestKey);
+                }
+                manifest = prepare(file, directory, key, STORAGE);
+                JSONObject body = new JSONObject().put("kind", kind).put("projectId", project).put("revision", revision)
+                    .put("label", label).put("scope", "full").put("objects", manifest);
+                if ("backup".equals(kind)) body.put("retentionDays", retention);
+                try {
+                    version = entity(post(state, "/storage/versions", body, requestKey), "version");
+                } catch (MobileLink.SiteError rejected) {
+                    JSONObject error = rejected.response.optJSONObject("error");
+                    if (!"INVALID_INPUT".equals(rejected.code) || error == null || error.optBoolean("retryable")) throw rejected;
+                    writeReceipt(directory, requestFile, UUID.randomUUID().toString());
+                    throw new IOException("云端拒绝创建备份版本，文件尚未上传。" + error.optString("message"), rejected);
+                }
+                versionId = itemId(version, "version");
+                checkStorageVersion(version, versionId, kind, project, revision);
+                checkManifest(objects(version, STORAGE), manifest);
+                writeReceipt(directory, receipt, versionId);
+            } else {
+                manifest = prepare(file, directory, key, STORAGE);
+            }
+            String route = "/storage/versions/" + versionId;
             upload(state, route, manifest, version, directory, STORAGE);
-            return entity(get(state, route), "version");
+            JSONObject confirmed = entity(get(state, route), "version");
+            checkStorageVersion(confirmed, versionId, kind, project, revision);
+            if (!storageReady(confirmed)) throw new IOException("云端尚未确认备份完成，可继续重试");
+            return confirmed;
         } finally { Arrays.fill(key, (byte) 0); }
+    }
+
+    private static void writeReceipt(File directory, File destination, String value) throws IOException {
+        File part = new File(directory, destination.getName() + ".tmp");
+        Files.write(part.toPath(), value.getBytes(StandardCharsets.UTF_8));
+        publish(part, destination);
+    }
+
+    private static void checkStorageVersion(JSONObject version, String versionId, String kind, String project, String revision) throws Exception {
+        if (!versionId.equals(itemId(version, "version"))) throw new IOException("云端确认的版本与本机备份不符");
+        equal(version, "kind", kind);
+        equal(version, "projectId", project);
+        equal(version, "revision", revision);
+    }
+
+    private static boolean storageReady(JSONObject version) {
+        return Set.of("ready", "complete", "available", "uploaded", "verified").contains(stateOf(version));
     }
 
     private JSONObject downloadStorage(JSONObject state, JSONObject input, String me) throws Exception {
@@ -542,7 +602,33 @@ final class MobileLinkExchange {
         int count = (int) ((size + OBJECT - OVERHEAD - 1) / (OBJECT - OVERHEAD));
         if (size <= 0 || size + count * OVERHEAD > limit) throw new IOException("工程包超出本次可传输容量");
         File metadata = new File(directory, "objects.json");
-        if (metadata.isFile() && metadata.length() < 8192) return new JSONArray(new String(Files.readAllBytes(metadata.toPath()), StandardCharsets.UTF_8));
+        if (metadata.isFile()) {
+            if (metadata.length() >= 8192) throw new IOException("对象清单已损坏，请重新准备工程包");
+            JSONArray cached = new JSONArray(new String(Files.readAllBytes(metadata.toPath()), StandardCharsets.UTF_8));
+            if (limit != STORAGE) return cached;
+            if (cached.length() != count) throw new IOException("暂存块数量与备份不一致，请重新准备");
+            JSONArray descriptors = new JSONArray();
+            for (int i = 0; i < count; i++) {
+                checkFlow();
+                int sizeBytes = (int) Math.min(OBJECT - OVERHEAD, size - (long) i * (OBJECT - OVERHEAD)) + OVERHEAD;
+                File block = new File(directory, "block-" + i);
+                String digest;
+                if (block.isFile()) {
+                    if (block.length() != sizeBytes) throw new IOException("暂存块大小已变化，请重新准备备份");
+                    digest = standard(fileDigest(block));
+                    // A retry must describe the ciphertext reserved by the original request.
+                    if (!digest.equals(cached.getJSONObject(i).getString("sha256"))) throw new IOException("暂存块校验失败，请重新准备备份");
+                } else {
+                    // Older clients discarded local ciphertext after confirming the upload.
+                    JSONObject previous = cached.getJSONObject(i);
+                    digest = previous.getString("sha256");
+                    if (previous.getLong("sizeBytes") != sizeBytes || !digest.matches("[A-Za-z0-9+/]{43}="))
+                        throw new IOException("上次备份的对象清单无效，请重新准备");
+                }
+                descriptors.put(new JSONObject().put("sizeBytes", sizeBytes).put("sha256", digest));
+            }
+            return descriptors;
+        }
         space(directory, size + count * OVERHEAD);
         JSONArray objects = new JSONArray();
         try (FileInputStream input = new FileInputStream(file); InputStream in = new BufferedInputStream(input)) {
@@ -575,13 +661,22 @@ final class MobileLinkExchange {
         return objects;
     }
 
+    private static void checkManifest(JSONObject[] objects, JSONArray manifest) throws Exception {
+        if (objects.length != manifest.length()) throw new IOException("云端对象清单与本机不同");
+        for (int i = 0; i < objects.length; i++) {
+            JSONObject local = manifest.getJSONObject(i);
+            equal(objects[i], "sha256", local.getString("sha256"));
+            if (objects[i].getLong("sizeBytes") != local.getLong("sizeBytes")) throw new IOException("云端对象大小与本机不同");
+        }
+    }
+
     private void upload(JSONObject state, String route, JSONArray manifest, JSONObject container, File directory, int limit) throws Exception {
         upload(state, route, manifest, container, directory, limit, 0, false);
     }
 
     private void upload(JSONObject state, String route, JSONArray manifest, JSONObject container, File directory, int limit, long start, boolean batched) throws Exception {
         JSONObject[] objects = objects(container, limit);
-        if (objects.length != manifest.length()) throw new IOException("云端对象清单与本机不同");
+        checkManifest(objects, manifest);
         Flow current = flow.get();
         if (current != null && !batched) {
             current.total = 0;
@@ -590,9 +685,7 @@ final class MobileLinkExchange {
         long done = start;
         for (int i = 0; i < objects.length; i++) {
             checkFlow();
-            JSONObject object = objects[i], declared = manifest.getJSONObject(i);
-            equal(object, "sha256", declared.getString("sha256"));
-            if (object.getLong("sizeBytes") != declared.getLong("sizeBytes")) throw new IOException("云端对象大小与本机不同");
+            JSONObject object = objects[i];
             long offset = done;
             done += object.getLong("sizeBytes");
             if (Set.of("uploaded", "complete", "verified", "ready", "confirmed").contains(stateOf(object))) {
@@ -616,18 +709,19 @@ final class MobileLinkExchange {
             HttpURLConnection request = grant(post(state, route + "/upload-grants", body, null), "PUT");
             request.setDoOutput(true);
             request.setFixedLengthStreamingMode(file.length());
+            int httpStatus;
             try {
                 Files.write(attempt.toPath(), new byte[0]);
                 track(request);
                 try (InputStream in = new FileInputStream(file); OutputStream out = request.getOutputStream()) { stream(in, out, file.length(), offset); }
-                int httpStatus = request.getResponseCode();
-                if (httpStatus >= 300 && httpStatus < 500 && httpStatus != 412) throw new IOException("对象上传失败，请重试");
+                httpStatus = request.getResponseCode();
             } catch (IOException interrupted) {
                 checkFlow();
                 // A lost PUT response is inconclusive. HEAD validation is authoritative.
                 try { post(state, route + "/complete-upload", body, null); progressBytes(current, done); continue; }
                 catch (MobileLink.SiteError failure) { throw new IOException("对象上传未确认，可继续重试", failure); }
             } finally { request.disconnect(); }
+            if ((httpStatus < 200 || httpStatus >= 300) && httpStatus != 412 && httpStatus < 500) throw new IOException("对象上传失败，请重试");
             checkFlow();
             post(state, route + "/complete-upload", body, null);
         }
@@ -730,6 +824,7 @@ final class MobileLinkExchange {
         URI uri = URI.create(grant.getString("url"));
         if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null || uri.getRawFragment() != null ||
             !method.equals(grant.optString("method", method))) throw new IOException("对象短期授权地址无效");
+        if (grant.has("expiresAt") && !MobileLink.unexpired(grant.optString("expiresAt"), 0)) throw new IOException("对象授权已过期，请重试");
         HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(8000);

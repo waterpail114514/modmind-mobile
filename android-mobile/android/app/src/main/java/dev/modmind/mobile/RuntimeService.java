@@ -17,6 +17,16 @@ import java.util.zip.*;
 /** Owns the development process while a user is working in the local workbench. */
 public final class RuntimeService extends Service {
     private Process child;
+    private java.util.concurrent.ScheduledExecutorService remoteResults;
+    @Override public void onCreate() {
+        super.onCreate();
+        RemoteJobNotifications notices = new RemoteJobNotifications(this);
+        MobileLink link = new MobileLink(this, null);
+        remoteResults = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        remoteResults.scheduleWithFixedDelay(() -> {
+            try { notices.poll(link::execute); } catch (Exception ignored) { /* Retry after reconnection. */ }
+        }, 5, 10, java.util.concurrent.TimeUnit.SECONDS);
+    }
     private boolean starting;
     private boolean destroyed;
     private boolean userStopRequested;
@@ -171,6 +181,7 @@ public final class RuntimeService extends Service {
     }
     @Override public synchronized void onDestroy() {
         destroyed = true;
+        if (remoteResults != null) remoteResults.shutdownNow();
         if (child != null) child.destroy();
         super.onDestroy();
     }

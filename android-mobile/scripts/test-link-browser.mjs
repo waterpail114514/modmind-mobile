@@ -41,6 +41,8 @@ page.on('pageerror', error => errors.push(error.message))
 const enrollment = { userCode: 'ABCD123456', verificationUri: 'https://ether-studio.top/auth/link', intervalSeconds: 5, expiresAt: '2030-01-01T00:00:00Z' }
 const identity = { accountId: 'fixture-account', deviceId: 'mobile-fixture', lastJob: '', lastOrder: '' }
 const incoming = { pairingId: 'fixture-pairing', sourceDeviceId: 'desktop-fixture', targetDeviceId: identity.deviceId, purpose: 'workbench', state: 'pending' }
+let failedProjectPage = false
+let firstProjectPages = 0
 let recoveredPairing
 let pairingAttempts = 0
 const desktop = { id: 'desktop-fixture', platform: 'desktop', name: '测试电脑', online: true }
@@ -54,6 +56,7 @@ const newInspiration = { conversationId: 'fixture-new-inspiration', title: '灵�
 const newProjectId = 'new-fixture-project'
 const newConversation = { conversationId: 'fixture-new-conversation', title: '新对话' }
 const jobs = new Map()
+let pendingNotice
 let state = {}, approved = false, resultAccepted = false, order, desktopArchive
 let balanceCents = '300', priceReads = 0, historyReads = 0, quoteRequests = 0
 let storageCents = 10000, pricesUnavailable = false
@@ -66,6 +69,10 @@ const okay = data => ({ success: true, data })
 const note = message => { checks.push(message); console.log('PASS ' + message) }
 
 await page.exposeFunction('__linkFixture', async (method, input) => {
+  if (method === 'remoteNoticeTap') {
+    if (input.consumed && input.consumed === pendingNotice?.jobId) pendingNotice = undefined
+    return pendingNotice ?? {}
+  }
   if (method === 'rpc') return rpc(input.action, input.input)
   if (method === 'connect') return { connected: true, bundled: true }
   if (method === 'openUrl') { opened.push(input.url); return {} }
@@ -155,6 +162,13 @@ await page.exposeFunction('__linkFixture', async (method, input) => {
     assert.equal(input.body.targetDeviceId, desktop.id)
     assert.ok(input.key.length >= 16)
     const data = input.body, id = 'job-' + (jobs.size + 1)
+    if (data.operation === 'list_projects' && data.title === 'catalog-v2') {
+      if (!data.cursor) firstProjectPages++
+      if (data.cursor && !failedProjectPage) {
+        failedProjectPage = true
+        return { success: false, error: { code: 'NETWORK_ERROR', message: '测试目录连接中断' } }
+      }
+    }
     submitted.push(data)
     const completedGreeting = [...jobs.values()].find(job => job.operation === 'continue_conversation' && job.projectId === newProjectId)
     const turnId = completedGreeting && 'turn-link-' + completedGreeting.jobId
@@ -164,8 +178,14 @@ await page.exposeFunction('__linkFixture', async (method, input) => {
       loader: query.loader || 'fabric', defaultVersion: '1.21.1', versions: [{ value: '1.21.1', title: '1.21.1' },
         { value: '26.3', title: '26.3' }, { value: '1.7.9', title: '1.7.9 · Ornithe（实验）' }] }
       : data.operation === 'list_projects' ? (data.cursor ? { projects: [{ ...project, projectId: 'second-project', name: '下一页工程' }] } : { projects: [project], nextCursor: 'more-projects' })
+      : data.operation === 'list_conversations' && data.instruction === '分页验证' ? {
+          conversations: [{ conversationId: data.cursor ? 'query-two' : 'query-one', title: data.cursor ? '分页验证旧对话' : '分页验证新对话' }],
+          nextCursor: data.cursor ? null : 'chat:query-one' }
       : data.operation === 'list_conversations' ? { conversations: data.projectId === newProjectId ? (turnId ? [newConversation] : [])
         : [inspiration, archivedConversation, conversation, secondConversation, ...(ideaJob ? [newInspiration] : [])] }
+      : data.operation === 'get_history' && data.title === 'message-body-v2' ? {
+          content: '，这是全文结尾', nextOffset: null, offset: Number(data.instruction.split(':')[0]), bodyHash: 'a'.repeat(64)
+        }
       : data.operation === 'get_history' ? { messages: data.projectId === newProjectId ? (turnId ? [
         { role: 'user', content: '你好', turnId }, { role: 'assistant', content: '**你好，来自测试电脑**', turnId }
       ] : []) : data.conversationId === inspiration.conversationId ? [{ role: 'assistant', content: '**灵感笔记**' }]
@@ -174,7 +194,7 @@ await page.exposeFunction('__linkFixture', async (method, input) => {
           { role: 'user', content: ideaJob.instruction, turnId: 'turn-link-' + ideaJob.jobId },
           ...(ideaFinished ? [{ role: 'assistant', content: '**电脑灵感台已回复**', turnId: 'turn-link-' + ideaJob.jobId }] : [])
         ] : [])
-        : data.cursor === 'older-1' ? [] : data.cursor === 'older-2' ? [{ role: 'assistant', content: '**更早的回复**' }]
+        : data.cursor === 'older-1' ? [] : data.cursor === 'older-2' ? [{ role: 'assistant', content: '**更早的回复**', truncated: true, bodyCursor: 'fixture-body', bodyHash: 'a'.repeat(64) }]
           : [{ role: 'assistant', content: '**来自电脑的历史消息**' }],
         nextCursor: data.conversationId === conversation.conversationId ? (data.cursor === 'older-1' ? 'older-2' : !data.cursor ? 'older-1' : null)
           : data.conversationId === newInspiration.conversationId && ideaJob && !data.cursor ? 'older-inspiration' : null }
@@ -282,7 +302,12 @@ try {
   note('Cloud login opens the system browser without a registration code and resumes on the native callback')
   await button('关闭设备联动').click()
   await button('切换项目').click()
+  await button('继续同步电脑项目').waitFor()
+  await page.getByRole('dialog', { name: '项目' }).getByRole('button', { name: /电脑工程.*测试电脑/ }).waitFor()
+  await button('继续同步电脑项目').click()
   await page.getByRole('button', { name: /^下一页工程/ }).waitFor()
+  assert.equal(firstProjectPages, 1)
+  note('failed second project page preserves visible projects and resumes from its cursor at 320 px')
   await page.getByRole('dialog', { name: '项目' }).getByRole('button', { name: /电脑工程.*测试电脑/ }).click()
   await page.locator('.reply-markdown strong').filter({ hasText: /^来自电脑的历史消息$/ }).waitFor()
   assert.equal(await button('工作台').getAttribute('aria-pressed'), 'true')
@@ -298,7 +323,7 @@ try {
   await button('灵感台').click()
   await page.locator('.user-message').filter({ hasText: /^灵感复测$/ }).waitFor()
   await button('更早的消息').waitFor()
-  await page.getByRole('status').getByText('等待电脑处理').waitFor()
+  await page.getByRole('status').getByText('电脑已接单').waitFor()
   assert.equal(await page.locator('.user-message').filter({ hasText: /^灵感复测$/ }).count(), 1)
   ideaFinished = true
   await page.locator('.reply-markdown strong').filter({ hasText: /^电脑灵感台已回复$/ }).waitFor()
@@ -307,10 +332,21 @@ try {
   await button('更早的消息').click()
   await page.locator('.reply-markdown strong').filter({ hasText: /^更早的回复$/ }).waitFor()
   assert.deepEqual(submitted.filter(item => item.operation === 'get_history' && item.cursor).map(item => item.cursor), ['older-1', 'older-2'])
+  await button('展开全文').click()
+  await page.getByText('，这是全文结尾', { exact: false }).last().waitFor()
+  assert.ok(submitted.some(item => item.title === 'message-body-v2' && item.cursor === 'fixture-body'))
   await button('对话历史').click()
   const history = page.getByRole('dialog', { name: '对话历史' })
   await history.getByRole('button', { name: '电脑对话', exact: true }).waitFor()
   assert.equal(await history.getByRole('button', { name: '已归档的电脑对话', exact: true }).count(), 0)
+  await history.locator('input').fill('分页验证')
+  await history.getByRole('button', { name: '分页验证新对话', exact: true }).waitFor()
+  await button('加载更多对话').click()
+  await history.getByRole('button', { name: '分页验证旧对话', exact: true }).waitFor()
+  await history.getByRole('button', { name: '分页验证新对话', exact: true }).waitFor()
+  await history.locator('input').fill('')
+  await history.getByRole('button', { name: '电脑对话', exact: true }).waitFor()
+  note('conversation search and loading the next page retain results from both pages')
   const historyBox = await history.boundingBox()
   assert.equal(historyBox.x + historyBox.width, page.viewportSize().width)
   assert.equal(historyBox.height, page.viewportSize().height)
@@ -348,6 +384,14 @@ try {
   await page.screenshot({ path: path.join(output, 'workbench-320.png') })
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
   note('versioned build, approval, ordered events and artifact display at 320 px')
+  const noticeJob = [...jobs.values()].find(job => job.operation === 'continue_conversation' && job.conversationId === newInspiration.conversationId)
+  assert.ok(noticeJob)
+  pendingNotice = { owner: identity.deviceId, jobId: noticeJob.jobId, deviceId: desktop.id, projectId: project.projectId,
+    surface: 'inspiration', conversationId: newInspiration.conversationId }
+  await page.evaluate(() => window.dispatchEvent(new Event('modmind-remote-tap')))
+  await page.locator('.reply-markdown strong').filter({ hasText: /^电脑灵感台已回复$/ }).waitFor()
+  assert.equal(pendingNotice, undefined)
+  note('a native notification destination opens its paired computer, project and completed inspiration conversation')
   await button('切换项目').click()
   await button('新建项目').click()
   const createDialog = page.getByRole('dialog', { name: '新建项目' })
@@ -409,6 +453,13 @@ try {
   const specs = page.getByRole('dialog', { name: '选择空间规格' })
   await specs.waitFor()
   assert.equal(quoteRequests, 0)
+  const downloadSteps = specs.getByRole('spinbutton', { name: /^补充下载额度/ })
+  await downloadSteps.fill('11')
+  assert.equal(await downloadSteps.evaluate(input => input.validity.rangeOverflow), true)
+  await downloadSteps.fill('10')
+  assert.equal(await downloadSteps.evaluate(input => input.checkValidity()), true)
+  assert.equal(await button('增加补充下载额度').isDisabled(), true)
+  await downloadSteps.fill('0')
   assert.equal(await page.getByText(/^扣除 ◈/).count(), 0)
   await page.getByText('200 MiB / ◈100.00', { exact: true }).waitFor()
   assert.equal(priceReads, 1)
@@ -431,7 +482,14 @@ try {
   const backupOption = button('托管备份')
   await backupOption.click()
   assert.equal(await backupOption.getAttribute('aria-pressed'), 'true')
+  assert.equal(await button('减少基础期').isDisabled(), true)
+  const basePeriod = page.getByRole('spinbutton', { name: /^基础期/ })
+  await basePeriod.fill('0')
+  assert.equal(await basePeriod.getAttribute('min'), '1')
+  assert.equal(await button('确认规格').isDisabled(), true)
+  await basePeriod.fill('1')
   await button('私有空间').click()
+  assert.equal(await basePeriod.getAttribute('min'), '0')
   await button('减少基础期').click()
   await button('增加扩容').click()
   await page.screenshot({ path: path.join(output, 'storage-spec-320.png'), animations: 'disabled' })
